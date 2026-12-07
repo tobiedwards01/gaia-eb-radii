@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+.vscode/
+# downloaded / generated data (large; regenerate with the scripts)
+data/raw/
+data/tess_raw/
+data/epochs/
+data/targets.csv
+results/*
+!results/demo_gaia_plus_tess/
+results/demo_gaia_plus_tess/chain.npz

@@ -1,0 +1,63 @@
+"""Project settings. Edit this file rather than the code.
+
+Anything marked VERIFY depends on the exact Gaia DR4 schema. Gaia DR4 came out
+on 2 Dec 2026 and this pipeline was written without access to the archive, so
+run scripts/00_explore_schema.py first and fix these if names differ.
+"""
+
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+DATA = ROOT / "data"
+EPOCHS = DATA / "epochs"
+RESULTS = ROOT / "results"
+
+# ---------------------------------------------------------------- Gaia release
+# "gaiadr4" for the new data. "gaiadr3" also works for testing the pipeline
+# end to end (DR3 has epoch photometry but no epoch RVs, so masses then come
+# from priors on the Gaia SB2 orbit instead of fitting RV epochs).
+RELEASE = "gaiadr4"
+DATALINK_RELEASE = {"gaiadr4": "Gaia DR4", "gaiadr3": "Gaia DR3"}[RELEASE]
+
+# VERIFY: table names (DR3 names carried over is the working assumption)
+TABLE_SOURCE = f"{RELEASE}.gaia_source"
+TABLE_EB = f"{RELEASE}.vari_eclipsing_binary"
+TABLE_ORBIT = f"{RELEASE}.nss_two_body_orbit"
+
+# DataLink products (these names come from astroquery's own DR4 list)
+RETRIEVAL_PHOT = "EPOCH_PHOTOMETRY"
+RETRIEVAL_RV = "EPOCH_PARAMETERS_RVS_DOUBLE" if RELEASE == "gaiadr4" else None
+
+# Gaia epoch times are "Gaia time" = BJD(TCB) - 2455197.5. VERIFY for DR4.
+GAIA_TIME_ZERO_JD = 2455197.5
+
+# Column overrides, used only if the automatic detection in ebfit/gaia_io.py
+# fails. Map our names -> the archive's column names, e.g.
+# RV_COLUMNS = {"time": "obs_time", "rv1": "radial_velocity_1", ...}
+PHOT_COLUMNS = {}
+RV_COLUMNS = {}
+
+# ---------------------------------------------------------------- sample cuts
+# Default science case: low-mass (K/M dwarf) main-sequence double-lined EBs,
+# where models are known to under-predict radii ("radius inflation").
+SAMPLE = dict(
+    gmag_max=14.0,             # RVS epoch RVs only exist for brighter stars
+    parallax_over_error_min=10,
+    bp_rp_min=1.2,             # ~K5 and later; set to 0 for all colours
+    abs_g_min=4.0,             # rough cut to remove giants
+    ruwe_max=None,             # binaries often have high RUWE; leave off at first
+    require_sb2=True,          # need K2 for both masses
+    max_rows=5000,
+)
+
+# ---------------------------------------------------------------- fitting
+# Quadratic limb darkening (u1, u2) per band for (primary, secondary).
+# PLACEHOLDERS: replace with values interpolated from Claret tables for each
+# star's Teff/logg once you have first-pass parameters (see README).
+LIMB_DARKENING = {
+    "G":    ((0.55, 0.20), (0.60, 0.18)),
+    "TESS": ((0.40, 0.25), (0.45, 0.22)),
+}
+THIRD_LIGHT = {"G": 0.0, "TESS": 0.0}   # TESS pixels are big: check contamination
+
+MCMC = dict(nsteps=10000, burn=3000, thin=10, nwalkers=None)   # ~15-30 min per system on a laptop
