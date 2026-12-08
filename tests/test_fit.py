@@ -69,12 +69,25 @@ def test_refine_period_long_period_sparse_gaia():
     assert abs(best - P_true) < 2e-4
 
 
-def test_kipping_mapping_round_trip():
+def test_kipping_mapping_covers_physical_region_and_round_trips():
+    """Kipping (2013): q1 = (u1 + u2)^2, q2 = u1 / (2 (u1 + u2)). The unit
+    square must map into the physical region (u1 + u2 < 1, u1 > 0,
+    u1 + 2 u2 > 0) and back, and every physical (u1, u2) must come from it."""
     from ebfit.fit import kipping_to_quadratic
-    u1, u2 = 0.4, 0.25
-    q1 = (u1 + u2) ** 2
-    q2 = u1 / (2 * (u1 + u2))
-    assert np.allclose(kipping_to_quadratic(q1, q2), (u1, u2))
+    rng = np.random.default_rng(0)
+    q1, q2 = rng.uniform(1e-6, 1, (2, 2000))
+    u1, u2 = kipping_to_quadratic(q1, q2)
+    assert np.all(u1 + u2 < 1) and np.all(u1 > 0) and np.all(u1 + 2 * u2 > 0)
+    assert np.allclose((u1 + u2) ** 2, q1) and np.allclose(u1 / (2 * (u1 + u2)), q2)
+    # forward: physical (u1, u2), drawn independently, -> unit square -> back
+    v1, v2 = rng.uniform(0, 1, 20000), rng.uniform(-1, 1, 20000)
+    ok = (v1 + v2 < 1) & (v1 + 2 * v2 > 0) & (v1 + v2 > 0)
+    v1, v2 = v1[ok], v2[ok]
+    p1, p2 = (v1 + v2) ** 2, v1 / (2 * (v1 + v2))
+    assert np.all((p1 > 0) & (p1 < 1) & (p2 > 0) & (p2 < 1))
+    assert np.allclose(kipping_to_quadratic(p1, p2), (v1, v2))
+    assert np.allclose(kipping_to_quadratic(1.0, 0.0), (0.0, 1.0))     # corners
+    assert np.allclose(kipping_to_quadratic(1.0, 0.5), (1.0, 0.0))
 
 
 def test_sampler_runs_with_worker_pool():
@@ -94,3 +107,149 @@ def test_sampler_runs_with_worker_pool():
     s = fitter.sample(theta0, nwalkers=2 * len(theta0) + 2, nsteps=5, progress=False,
                       processes=2)
     assert np.all(np.isfinite(s.get_log_prob()))
+
+
+def _gaia_tess_frames(seed, P_true=4.3, t0=0.2, gap_start=2000.0, noise=2e-3):
+    """~90 Gaia-like epochs over 2014-2019 (BTJD -1200..600) and one TESS
+    sector starting `gap_start` (~5 yr after Gaia ends)."""
+    rng = np.random.default_rng(seed)
+    early = np.sort(rng.uniform(-1200, 600, 90))
+    late = np.arange(gap_start, gap_start + 27, 2 / 1440)
+    frames = {}
+    for name, t in (("gaia", early), ("tess", late)):
+        f = model.light_curve(t, P_true, t0, 0.0, np.pi / 2, np.radians(89.5), 0.04, 0.035, 0.8)
+        frames[name] = pd.DataFrame(dict(time_btjd=t, flux=f + noise * rng.standard_normal(t.size)))
+    return frames
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_refine_period_links_gaia_and_tess_phases(seed):
+    """String lengths per set never compare Gaia with TESS, so with one TESS
+    sector the old search returned the Gaia-only period (errors up to 17 sigma
+    in these simulations). The cross-term must put the TESS eclipses within a
+    small fraction of the eclipse duration of where the Gaia ones predict."""
+    P_true, P_err = 4.3, 3e-5
+    frames = _gaia_tess_frames(seed, P_true)
+    best, *_ = pipeline.refine_period(frames, P_true + 2 * P_err, P_err)
+    n_cycles = (2013 - (-300)) / P_true                    # Gaia mid -> TESS mid
+    duration = 0.075 / np.pi * P_true                     # (r1 + r2) P / pi
+    assert abs(best - P_true) * n_cycles < 0.1 * duration
+    assert abs(best - P_true) < P_err
+
+
+def test_refine_period_handles_missing_period_error():
+    frames = _gaia_tess_frames(0)
+    best, grid, _ = pipeline.refine_period(frames, 4.3 + 2e-5, float("nan"))
+    assert grid.size > 10 and abs(best - 4.3) < 2e-5
+    best, *_ = pipeline.refine_period(frames, 4.3 + 2e-5, None)
+    assert abs(best - 4.3) < 2e-5
+
+
+def test_refine_period_guard_without_phase_link(capsys):
+    """Gaia alone cannot confirm a period far from the Gaia one: warn and stay
+    within 5 sigma."""
+    frames = _gaia_tess_frames(3)
+    P0, P_err = 4.3 + 2 * 3e-5, 3e-5
+    best, *_ = pipeline.refine_period({"gaia": frames["gaia"]}, P0, P_err)
+    assert abs(best - P0) <= 5 * P_err + 1e-12
+    assert "WARNING" in capsys.readouterr().out
+
+
+def _ecc_lc(P, ecosw, esinw, seed=1, r1=0.03, r2=0.027, inc=89.3):
+    rng = np.random.default_rng(seed)
+    t = np.arange(0, 27, 2 / 1440)
+    t = t[(t < 13) | (t > 14)]
+    e, w = np.hypot(ecosw, esinw), np.arctan2(esinw, ecosw)
+    ecl = model.light_curve(t, P, 0.3, e, w, np.radians(inc), r1, r2, 0.9)
+    f = ecl * (1 + 0.02 * np.sin(2 * np.pi * t / P + 0.7)) + 1e-3 * rng.standard_normal(t.size)
+    return t, ecl, pd.DataFrame(dict(time_btjd=t, flux=f, sector=1))
+
+
+@pytest.mark.parametrize("ecosw_true,esinw", [(0.0, 0.0), (0.03, 0.02), (-0.05, 0.01)])
+@pytest.mark.parametrize("err", [0.04, -0.04])
+def test_secondary_phase_sets_ecosw_and_masks_cover_eclipses(ecosw_true, esinw, err):
+    """An e cos(omega) error of 0.04 from the RV pre-fit put the P = 8 d
+    secondary outside both masks (~100 ppt detrending errors). Measured from the
+    TESS secondary phase, it must be good to << the mask margin."""
+    P = 8.0
+    t, ecl, df = _ecc_lc(P, ecosw_true, esinw)
+    sq = pipeline._sqrt_e_params(ecosw_true + err, esinw)
+    g = dict(P=P, t0=0.302, secosw=sq[0], sesinw=sq[1], rsum=0.057, k=0.9, cosi=np.cos(np.radians(89.3)))
+    truth = dict(g, t0=0.3, k=0.9, rsum=0.057)
+    truth["secosw"], truth["sesinw"] = pipeline._sqrt_e_params(ecosw_true, esinw)
+    assert pipeline.eclipse_mask_check(t, truth, g, 2.5) > 0        # the RV guess misses
+    m = pipeline.measure_eclipse_phases(df, g)
+    assert abs(m["t0"] - 0.3) < 2e-3
+    ec = pipeline.ecosw_from_secondary_phase(m["phase_sec"], esinw)
+    assert abs(ec - ecosw_true) < 2e-3
+    g["t0"], (g["secosw"], g["sesinw"]) = m["t0"], pipeline._sqrt_e_params(ec, esinw)
+    assert pipeline.eclipse_mask_check(t, truth, g, 2.0) == 0
+    assert pipeline.eclipse_mask_check(t, truth, g, 2.5) == 0
+
+
+def test_secondary_phase_round_trip_and_first_order():
+    for ec, es in [(0.0, 0.0), (0.02, -0.1), (-0.3, 0.2), (0.5, 0.4)]:
+        ph = pipeline.secondary_phase(ec, es)
+        assert pipeline.ecosw_from_secondary_phase(ph, es) == pytest.approx(ec, abs=1e-8)
+    assert pipeline.secondary_phase(0.01, 0.0) - 0.5 == pytest.approx(2 / np.pi * 0.01, rel=1e-3)
+
+
+def test_no_secondary_detected_when_there_is_none():
+    P = 8.0
+    t, ecl, df = _ecc_lc(P, 0.0, 0.0)
+    e, w = 0.0, np.pi / 2
+    f = model.light_curve(t, P, 0.3, e, w, np.radians(89.3), 0.03, 0.027, 1e-4)
+    df = df.assign(flux=f * (1 + 0.02 * np.sin(2 * np.pi * t / P + 0.7))
+                   + 1e-3 * np.random.default_rng(2).standard_normal(t.size))
+    g = dict(P=P, t0=0.3, secosw=0.0, sesinw=0.0, rsum=0.057)
+    m = pipeline.measure_eclipse_phases(df, g)
+    assert m["phase_sec"] is None
+
+
+def test_initial_guess_holds_measured_ecosw():
+    t = np.linspace(0, 10, 300)
+    P, t0, ecw, esw = 2.0, 0.3, 0.03, 0.05
+    e, w = np.hypot(ecw, esw), np.arctan2(esw, ecw)
+    f = model.light_curve(t, P, t0, e, w, np.radians(88), 0.1, 0.09, 0.8)
+    phot = {"g": pd.DataFrame(dict(time_btjd=t, flux=f, flux_err=1e-3, band="G"))}
+    tr = np.linspace(0, 10, 12)
+    v1, v2 = model.radial_velocities(tr, P, t0, e, w, 80, 90, 5)
+    rv = pd.DataFrame(dict(time_btjd=tr, rv1=v1 + 15 * np.sin(tr), rv1_err=1.0, rv2=v2, rv2_err=1.0))
+    fitter = pipeline.make_fitter(phot, rv, config)
+    g = pipeline.initial_guess(fitter, P, t0=t0, ecosw=ecw, n_random=10)
+    ee = g["secosw"] ** 2 + g["sesinw"] ** 2
+    assert np.sqrt(ee) * g["secosw"] == pytest.approx(ecw, abs=1e-9)
+
+
+def test_negative_third_light_allowed_and_recovered():
+    """PDCSAP is crowding-corrected, so l3 ~ 0 and may be slightly negative; a
+    prior truncated at 0 biases it high."""
+    from ebfit import fit
+    t = np.arange(0, 6, 2 / 1440)
+    P, t0, l3 = 2.0, 0.3, -0.05
+    f = model.light_curve(t, P, t0, 0.0, np.pi / 2, np.radians(89.0), 0.08, 0.072, 0.8,
+                          (0.4, 0.25), (0.45, 0.22), l3)
+    assert np.all(np.isfinite(f)) and np.median(f) == pytest.approx(1.0)
+    f = f + 3e-4 * np.random.default_rng(0).standard_normal(t.size)
+    phot = {"tess": pd.DataFrame(dict(time_btjd=t, flux=f, flux_err=3e-4, band="TESS"))}
+    fitter = pipeline.make_fitter(phot, None, config, priors=dict(K1=(80, 1), K2=(90, 1)),
+                                  fit_l3=("TESS",))
+    p = dict(P=P, t0=t0, secosw=0.0, sesinw=0.0, cosi=np.cos(np.radians(89.0)), rsum=0.152,
+             k=0.9, J_TESS=0.8, l3_TESS=0.0, norm_tess=1.0, lnjit_tess=-12.0, K1=80.0,
+             K2=90.0, gamma=0.0)
+    assert np.isfinite(fitter.log_prior({**p, "l3_TESS": -0.2}))
+    assert not np.isfinite(fitter.log_prior({**p, "l3_TESS": -0.35}))
+    assert fit.L3_RANGE[0] < 0
+    theta = fitter.optimise(fitter.initial_vector(p), verbose=False)
+    assert fitter.unpack(theta)["l3_TESS"] == pytest.approx(l3, abs=0.02)
+
+
+def test_swap_summary_only_when_swaps_allowed():
+    t = np.linspace(0, 10, 30)
+    p = dict(P=2.0, t0=0.3, secosw=0.0, sesinw=0.0, K1=80.0, K2=100.0, gamma=5.0, lnjit_rv=-5.0,
+             cosi=0.0, rsum=0.1, k=1.0)
+    v1, v2 = model.radial_velocities(t, 2.0, 0.3, 0.0, 0.0, 80, 100, 5)
+    sw = np.arange(len(t)) % 4 == 0
+    a, b = np.where(sw, v2, v1), np.where(sw, v1, v2)
+    assert pipeline.rv_swap_summary(_rv_fitter(a, b, t, True), p)["rv_epochs_swapped"] == sw.sum()
+    assert pipeline.rv_swap_summary(_rv_fitter(a, b, t, False), p) == {}

@@ -9,7 +9,8 @@ Free parameters (names used everywhere in the outputs):
     norm_<set>, lnjit_<set>    flux normalisation and log jitter per data set
     K1, K2, gamma, lnjit_rv    RV semi-amplitudes, systemic velocity [km/s]
 
-Limb darkening and third light are held fixed per band (see config.py).
+Limb darkening and third light are held fixed per band (see config.py) unless
+freed per band: l3_<band> (L3_RANGE), q1_<band>, q2_<band> (Kipping 2013).
 """
 
 from __future__ import annotations
@@ -23,6 +24,11 @@ from scipy.optimize import minimize
 
 from . import model
 
+# Allowed third light (fraction of the binary's flux). Negative values are
+# allowed: PDCSAP fluxes are already corrected for crowding, so the true l3 is
+# ~0 and an over-correction makes it slightly negative; a prior truncated at 0
+# would bias l3 (and so the eclipse depths and radii) high.
+L3_RANGE = (-0.3, 0.9)
 
 def kipping_to_quadratic(q1, q2):
     """Kipping (2013): uniform q1, q2 in [0,1] map onto all physical (u1, u2)."""
@@ -125,7 +131,7 @@ class EBFitter:
                 return -np.inf
             if n.startswith("lnjit") and not -15 < v < 5:
                 return -np.inf
-            if n.startswith("l3_") and not 0 <= v < 0.9:
+            if n.startswith("l3_") and not L3_RANGE[0] < v < L3_RANGE[1]:
                 return -np.inf
             if n[:3] in ("q1_", "q2_") and not 0 < v < 1:
                 return -np.inf

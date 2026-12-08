@@ -18,6 +18,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import config  # noqa: E402
 from ebfit import pipeline, tess_io  # noqa: E402
 
+DETREND_INFLATE = 2.5   # TESS out-of-eclipse = beyond 2.5 x (r1 + r2) of conjunction
+TRIM_INFLATE = 2.0      # keep all points within 2 x (r1 + r2) of conjunction
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--id", type=int, required=True)
@@ -92,23 +96,86 @@ def main():
 
     # ------------------------------------------------------------------ guess
     guess = guess_for(phot, P=P, e=e0, omega_deg=w0, K1=K1, K2=K2, gamma=gam)
+    ecosw = None
 
-    if use_tess:   # detrend TESS using only out-of-eclipse points, per sector
-        window = args.detrend_window or min(1.0, 0.3 * P)
-        lc = phot["tess"].reset_index(drop=True)
-        oot = ~pipeline.near_eclipse(lc.time_btjd, guess, inflate=2.5)
-        parts = []
-        for _, s in lc.groupby("sector"):
-            parts.append(s.assign(flux=tess_io.detrend(s.time_btjd.to_numpy(), s.flux.to_numpy(),
-                                                       oot[s.index], window)))
-        phot["tess"] = pd.concat(parts)
-        guess = guess_for(phot, P=guess["P"], t0=guess["t0"],
+    if use_tess:   # e cos(omega) from the secondary-eclipse phase, not the RV pre-fit
+        meas = pipeline.measure_eclipse_phases(phot["tess"], guess)
+        if meas is None:
+            print("  WARNING: could not locate the primary eclipse in TESS; masks use the RV orbit.")
+        else:
+            guess["t0"] = meas["t0"]
+            esinw = np.sqrt(guess["secosw"] ** 2 + guess["sesinw"] ** 2) * guess["sesinw"]
+            if meas["phase_sec"] is None:
+                print(f"  WARNING: no significant secondary eclipse in TESS (deepest dip "
+                      f"{1e3 * meas['depth_sec']:.2f} ppt, bin scatter {1e3 * meas['noise']:.2f} ppt); "
+                      "e cos(omega) from the RVs sets where the masks expect it.")
+            else:
+                ecosw = pipeline.ecosw_from_secondary_phase(meas["phase_sec"], esinw)
+                old = np.sqrt(guess["secosw"] ** 2 + guess["sesinw"] ** 2) * guess["secosw"]
+                print(f"  secondary eclipse at phase {meas['phase_sec']:.4f}: e cos(omega) = "
+                      f"{ecosw:+.4f} (RV pre-fit gave {old:+.4f})")
+                guess["secosw"], guess["sesinw"] = pipeline._sqrt_e_params(ecosw, esinw)
+
+    raw_tess = phot["tess"].reset_index(drop=True) if use_tess else None
+
+    def detrended(g):
+        """phot with TESS detrended per sector, out-of-eclipse points defined by g."""
+        out = dict(phot)
+        if use_tess:
+            window = args.detrend_window or min(1.0, 0.3 * g["P"])
+            oot = ~pipeline.near_eclipse(raw_tess.time_btjd, g, inflate=DETREND_INFLATE)
+            parts = []
+            for _, s in raw_tess.groupby("sector"):
+                parts.append(s.assign(flux=tess_io.detrend(
+                    s.time_btjd.to_numpy(), s.flux.to_numpy(), oot[s.index], window,
+                    period=g["P"], t0=g["t0"])))
+            out["tess"] = pd.concat(parts)
+        return out
+
+    def build(g_mask, g_start):
+        """Detrend + trim with masks from g_mask; fitter and starting vector."""
+        frames = pipeline.trim_photometry(detrended(g_mask), g_mask, inflate=TRIM_INFLATE)
+        f = pipeline.make_fitter(frames, rv, config, priors, args.fit_l3, args.fit_ld)
+        return f, {k: v for k, v in g_start.items() if k in f.names}
+
+    def masks_missed(p_fit, g_mask):
+        if not use_tess:
+            return 0, 0
+        t = raw_tess.time_btjd.to_numpy()
+        return (pipeline.eclipse_mask_check(t, p_fit, g_mask, DETREND_INFLATE),
+                pipeline.eclipse_mask_check(t, p_fit, g_mask, TRIM_INFLATE))
+
+    g_mask = guess
+    if use_tess:   # better shape parameters from the detrended light curve
+        phot_d = detrended(g_mask)
+        guess = guess_for(phot_d, P=guess["P"], t0=guess["t0"],
                           e=guess["secosw"] ** 2 + guess["sesinw"] ** 2,
                           omega_deg=np.degrees(np.arctan2(guess["sesinw"], guess["secosw"])),
-                          K1=guess["K1"], K2=guess["K2"], gamma=guess["gamma"])
+                          K1=guess["K1"], K2=guess["K2"], gamma=guess["gamma"], ecosw=ecosw)
+        g_mask = {**guess, "P": g_mask["P"], "t0": g_mask["t0"], "secosw": g_mask["secosw"],
+                  "sesinw": g_mask["sesinw"], "rsum": max(guess["rsum"], g_mask["rsum"])}
+    fitter, guess = build(g_mask, guess)
 
-    fitter = pipeline.make_fitter(pipeline.trim_photometry(phot, guess), rv, config, priors, args.fit_l3, args.fit_ld)
-    guess = {k: v for k, v in guess.items() if k in fitter.names}
+    # MAP fit, then check that every eclipse of the MAP solution lies inside the
+    # detrending and trimming masks; if not, redo both around the MAP solution once
+    theta_map = fitter.optimise(fitter.initial_vector(guess))
+    p_map = fitter.unpack(theta_map)
+    miss = masks_missed(p_map, g_mask)
+    if any(miss):
+        bar = "!" * 78
+        print(f"\n{bar}\n  WARNING: the MAP solution has {miss[0]} in-eclipse TESS points outside "
+              f"the detrending mask and {miss[1]} outside the trimming mask:\n  the eclipses are "
+              "not where the starting guess put them. Redoing detrend + trim + MAP fit around the "
+              f"MAP solution.\n{bar}")
+        g_mask = dict(p_map)
+        fitter, guess = build(g_mask, p_map)
+        theta_map = fitter.optimise(fitter.initial_vector(guess))
+        p_map = fitter.unpack(theta_map)
+        miss = masks_missed(p_map, g_mask)
+        if any(miss):
+            print(f"{bar}\n  WARNING: still {miss[0]} / {miss[1]} in-eclipse points outside the "
+                  "detrending / trimming masks. Do not trust this fit; inspect the light curve."
+                  f"\n{bar}")
     if args.map_only:
         args.nsteps = 0
 
@@ -116,7 +183,7 @@ def main():
     summary = pipeline.run(fitter, guess, out,
                            dict(nsteps=args.nsteps, burn=args.burn, thin=config.MCMC["thin"],
                                 nwalkers=config.MCMC["nwalkers"]),
-                           label=f"Gaia {sid}")
+                           label=f"Gaia {sid}", theta_map=theta_map)
 
     print("\nAbsolute parameters:")
     for k in ("M1", "M2", "R1", "R2", "logg1", "logg2", "inc_deg", "e", "a"):

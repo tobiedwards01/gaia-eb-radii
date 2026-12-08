@@ -78,26 +78,67 @@ def read_lightcurve(path) -> pd.DataFrame:
                              band="TESS", sector=sector))
 
 
-def _clipped_polyfit(x, y, deg, nsig=3.0):
-    """Polynomial fit, refitted once without upward outliers (flares)."""
-    c = np.polyfit(x, y, deg)
-    r = y - np.polyval(c, x)
+def _clipped_lstsq(A, y, nsig=3.0):
+    """Linear least squares, refitted once without upward outliers (flares)."""
+    c = np.linalg.lstsq(A, y, rcond=None)[0]
+    r = y - A @ c
     keep = r < nsig * 1.4826 * np.median(np.abs(r)) + 1e-12
-    if keep.sum() > deg + 5 and not keep.all():
-        c = np.polyfit(x[keep], y[keep], deg)
+    if keep.sum() > A.shape[1] + 5 and not keep.all():
+        c = np.linalg.lstsq(A[keep], y[keep], rcond=None)[0]
     return c
 
 
-def detrend(t, f, oot, window=1.0, deg=2, min_side=10):
-    """Divide out slow variability (spots, systematics).
+def _clipped_polyfit(x, y, deg, nsig=3.0):
+    """Polynomial fit, refitted once without upward outliers (flares).
+    Coefficients highest power first, as np.polyval wants."""
+    return _clipped_lstsq(np.vander(x, deg + 1), y, nsig)
+
+
+def _mad_std(r):
+    r = r[np.isfinite(r)]
+    return 1.4826 * np.median(np.abs(r - np.median(r))) if r.size else np.nan
+
+
+def _bridge_design(t, tm, hw, deg, period, t0, nharm):
+    """Polynomial in (t - tm) / hw, plus `nharm` harmonics of the orbital phase."""
+    x = (t - tm) / hw
+    cols = [x**j for j in range(deg + 1)]
+    if period:
+        ph = 2 * np.pi * (t - t0) / period
+        for n in range(1, nharm + 1):
+            cols += [np.cos(n * ph), np.sin(n * ph)]
+    return np.column_stack(cols)
+
+
+def detrend(t, f, oot, window=1.0, deg=2, min_side=10, period=None, t0=0.0, nharm=2,
+            bridge_halfwidth=None, min_gap_frac=0.05):
+    """Divide out slow variability (spots, systematics). Call once per sector.
 
     Out of eclipse: local degree-`deg` fit to out-of-eclipse points within
     `window` days (evaluated every window/20 and interpolated; flares clipped).
-    Across each eclipse (each run of ~oot): a degree-`deg` polynomial fitted to
-    the out-of-eclipse points on both sides, within one run-length (at least
-    0.05 d) of the edges. (A running median lags curved spot modulation and is
-    one-sided at eclipse edges, which distorts ingress/egress - exactly the
-    part of the light curve that sets the radii.)
+
+    Across each eclipse (each run of ~oot) the trend is bridged by a model fitted
+    only to out-of-eclipse points on both sides (a running median lags curved
+    spot modulation and is one-sided at eclipse edges, which distorts
+    ingress/egress - exactly the part of the light curve that sets the radii):
+
+    * `period` given (recommended): spots on stars in close binaries co-rotate
+      with the orbit, so the bridge is `nharm` harmonics of the orbital phase
+      (phase zero at `t0`) plus a degree-`deg` polynomial in time for slow
+      changes, fitted to the out-of-eclipse points within `bridge_halfwidth`
+      (default 0.75 P, at least 3 run lengths) of the eclipse centre. Those
+      points cover every out-of-eclipse phase, so the harmonics are pinned
+      down on the same orbit(s) and interpolate the masked phases exactly for
+      synchronised spots. (A quadratic in time cannot: with the pipeline's
+      mask, 2.5 x the radius sum, the gap is ~0.2 P at r1 + r2 = 0.24 and a
+      quadratic over it biased r1, r2 by ~+1%/-1% for 3% spots.) Used only
+      for gaps longer than `min_gap_frac` x P (shorter ones are bridged well
+      by the polynomial below) and only if, on the points it was fitted to,
+      its residual scatter is within 20% of that of the local `window` fit;
+      otherwise (spots not synchronised, or evolving within the window) the
+      polynomial bridge is used.
+    * `period` None: degree-`deg` polynomial in time fitted to the points within
+      one run length (at least 0.05 d) of the edges.
     """
     t, f, oot = np.asarray(t, float), np.asarray(f, float), np.asarray(oot, bool)
     to, fo = t[oot], f[oot]
@@ -119,21 +160,36 @@ def detrend(t, f, oot, window=1.0, deg=2, min_side=10):
                           np.abs(t - to[np.clip(near, 0, to.size - 1)]))
         trend[dist > window] = np.nan
 
-    # polynomial bridges over each in-eclipse run (split runs at data gaps)
+    # bridges over each in-eclipse run (split runs at data gaps)
+    local = trend.copy()
     ine = np.flatnonzero(~oot)
     if ine.size:
         breaks = np.flatnonzero((np.diff(ine) > 1) | (np.diff(t[ine]) > 0.02)) + 1
         for run in np.split(ine, breaks):
             ta, tb = t[run[0]], t[run[-1]]
+            tm = 0.5 * (ta + tb)
             pad = max(tb - ta, 0.05)
             left = oot & (t >= ta - pad) & (t < ta)
             right = oot & (t > tb) & (t <= tb + pad)
             if left.sum() < min_side or right.sum() < min_side:
-                continue                     # eclipse at a gap edge: keep the median
-            use = left | right
-            tm = 0.5 * (ta + tb)
-            c = _clipped_polyfit(t[use] - tm, f[use], deg)
+                continue        # eclipse at a gap edge: keep the interpolated local trend
             span = (t >= ta - pad) & (t <= tb + pad)
+            if period and tb - ta > min_gap_frac * period:
+                hw = bridge_halfwidth or max(0.75 * period, 0.5 * (tb - ta) + pad)
+                use = oot & (np.abs(t - tm) <= hw)
+                dd = (deg, period, t0, nharm)
+                A = _bridge_design(t[use], tm, hw, *dd)
+                c = _clipped_lstsq(A, f[use])
+                # use it only if it follows the out-of-eclipse light as well as
+                # the short local fit does (it won't if the spots are not
+                # synchronised, or change within the window)
+                rh = _mad_std(f[use] - A @ c)
+                rl = _mad_std(f[use] - local[use])
+                if np.isfinite(rl) and rh <= 1.2 * rl:
+                    trend[span] = _bridge_design(t[span], tm, hw, *dd) @ c
+                    continue
+            use = left | right
+            c = _clipped_polyfit(t[use] - tm, f[use], deg)
             trend[span] = np.polyval(c, t[span] - tm)
 
     good = np.isfinite(trend)
