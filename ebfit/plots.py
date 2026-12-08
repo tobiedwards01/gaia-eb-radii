@@ -38,13 +38,13 @@ def _eclipse_windows(fitter, p, s):
     m = fitter.model_flux(p, s, p["t0"] + p["P"] * pt)
     m = m / np.max(m)
     out = []
-    for lo, hi in ((-0.25, 0.25), (0.25, 0.75)):
+    for name, lo, hi in (("primary", -0.25, 0.25), ("secondary", 0.25, 0.75)):
         sel = (pt >= lo) & (pt < hi)
         inecl = sel & (m < 1 - 1e-5)
         if inecl.sum() < 2:
             continue
-        c = pt[sel][np.argmin(m[sel])]
-        out.append((c, max(np.ptp(pt[inecl]) / 2, 1e-3)))
+        c = 0.5 * (pt[inecl].min() + pt[inecl].max())   # mid-eclipse, also for flat bottoms
+        out.append((name, c, max(np.ptp(pt[inecl]) / 2, 1e-3)))
     return out
 
 
@@ -60,7 +60,8 @@ def eclipse_zoom(fitter, p, path, label="", min_points=2000, nbins=60):
     for i, s in enumerate(sets):
         ph = _phase(s.t, p["P"], p["t0"])
         res = s.flux - fitter.model_flux(p, s)
-        for j, (c, hw) in enumerate(_eclipse_windows(fitter, p, s)[:2]):
+        for name, c, hw in _eclipse_windows(fitter, p, s)[:2]:
+            j = 0 if name == "primary" else 1
             x = (ph - c + 0.5) % 1 - 0.5
             win = np.abs(x) < 1.6 * hw
             ax, axr = axes[2 * i, j], axes[2 * i + 1, j]
@@ -81,7 +82,7 @@ def eclipse_zoom(fitter, p, path, label="", min_points=2000, nbins=60):
             for v in (-hw, hw):
                 ax.axvline(v, color="0.8", lw=0.5)
                 axr.axvline(v, color="0.8", lw=0.5)
-            ax.set_title(f"{label} {s.name}: {'primary' if j == 0 else 'secondary'} "
+            ax.set_title(f"{label} {s.name}: {name} "
                          f"(phase {c % 1:.4f})", fontsize=9)
             ax.set_xticklabels([])
             axr.set_xlabel("phase from mid-eclipse")
