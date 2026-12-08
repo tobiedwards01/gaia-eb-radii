@@ -108,15 +108,22 @@ def initial_guess(fitter: fit.EBFitter, P, t0=None, e=0.0, omega_deg=90.0,
 
 def refine_period(phot_frames: dict, P0, P_err=None, n_sigma=20, min_rel=2e-5, nbins=200,
                   max_points=60000):
-    """Phase-dispersion minimisation over a narrow window around P0, using all
-    photometric data sets (each normalised, equal weight). Needed because a
+    """String-length period search over a narrow window around P0, using all
+    photometric data sets (each normalised per sector, equal weight). nbins
+    only sets the grid step (0.1 of 1/nbins in phase drift over the baseline). Needed because a
     Gaia period error of ~1e-5 d grows to a visible phase shift over the
     ~10 yr between Gaia (2014-19) and TESS (2018-25)."""
     sets = []
     for df in phot_frames.values():
         d = df.iloc[:: max(1, len(df) // max_points)]
-        f = d.flux.to_numpy() / np.median(d.flux)
-        sets.append((d.time_btjd.to_numpy(), f, np.var(f)))
+        f = d.flux.to_numpy().astype(float)
+        if "sector" in d:                      # remove sector-to-sector offsets
+            for sec in np.unique(d.sector):
+                m = (d.sector == sec).to_numpy()
+                f[m] /= np.median(f[m])
+        else:
+            f /= np.median(f)
+        sets.append((d.time_btjd.to_numpy(), f, 2 * np.sum((f - f.mean()) ** 2)))
     t_all = np.concatenate([s[0] for s in sets])
     T = np.ptp(t_all)
     half = max(n_sigma * (P_err or 0), min_rel * P0)
@@ -124,15 +131,14 @@ def refine_period(phot_frames: dict, P0, P_err=None, n_sigma=20, min_rel=2e-5, n
     grid = np.arange(P0 - half, P0 + half + step, step)
     theta = np.zeros_like(grid)
     tref = np.median(t_all)
+    # Lafler-Kinman string length: sum of squared differences between
+    # phase-adjacent points, normalised per set (~1 for a wrong period). Unlike
+    # binned PDM it has no empty/single-point bins, which let a sparse set
+    # (Gaia: ~100 points) favour any period that isolates its eclipse points.
     for t, f, v in sets:
         for i, P in enumerate(grid):
-            b = (((t - tref) / P) % 1 * nbins).astype(int)
-            n = np.bincount(b, minlength=nbins)
-            s1 = np.bincount(b, f, nbins)
-            s2 = np.bincount(b, f * f, nbins)
-            ok = n > 1
-            within = np.sum(s2[ok] - s1[ok] ** 2 / n[ok]) / max(1, n[ok].sum() - ok.sum())
-            theta[i] += within / v
+            o = np.argsort(((t - tref) / P) % 1)
+            theta[i] += np.sum(np.diff(f[o]) ** 2) / v
     best = grid[np.argmin(theta)]
     print(f"  period refined: {P0:.7f} -> {best:.7f} d "
           f"(shift {(best - P0) / (P_err or np.nan):+.1f} sigma_Gaia, searched +/-{half:.2e} d)")

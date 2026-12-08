@@ -52,6 +52,23 @@ def test_refine_period_recovers_true_period():
     assert abs(best - P_true) < 5e-6
 
 
+def test_refine_period_long_period_sparse_gaia():
+    """Long period, narrow eclipses, only ~100 Gaia-like points. (The binned PDM
+    this replaced failed on real data like this, Gaia 3205743218707306112, by
+    19 sigma; that failure did not reproduce in synthetic data, so this is a
+    sanity check rather than a strict regression test.)"""
+    P_true, t0 = 7.7, 0.3
+    rng = np.random.default_rng(1)
+    early = np.sort(rng.uniform(-1500, 300, 100))
+    late = np.concatenate([np.arange(s, s + 27, 2 / 1440) for s in (1500, 2240)])
+    frames = {}
+    for name, t in (("gaia", early), ("tess", late)):
+        f = model.light_curve(t, P_true, t0, 0.0, np.pi / 2, np.radians(89.5), 0.03, 0.025, 0.8)
+        frames[name] = pd.DataFrame(dict(time_btjd=t, flux=f + 1e-3 * rng.standard_normal(t.size)))
+    best, *_ = pipeline.refine_period(frames, P_true, 2.3e-4)
+    assert abs(best - P_true) < 2e-4
+
+
 def test_kipping_mapping_round_trip():
     from ebfit.fit import kipping_to_quadratic
     u1, u2 = 0.4, 0.25
