@@ -32,6 +32,65 @@ def light_curves(fitter, p, path, label=""):
     plt.close(fig)
 
 
+def _eclipse_windows(fitter, p, s):
+    """Phase centres and half-widths of the two eclipses, from the model."""
+    pt = np.linspace(-0.25, 0.75, 20001)
+    m = fitter.model_flux(p, s, p["t0"] + p["P"] * pt)
+    m = m / np.max(m)
+    out = []
+    for lo, hi in ((-0.25, 0.25), (0.25, 0.75)):
+        sel = (pt >= lo) & (pt < hi)
+        inecl = sel & (m < 1 - 1e-5)
+        if inecl.sum() < 2:
+            continue
+        c = pt[sel][np.argmin(m[sel])]
+        out.append((c, max(np.ptp(pt[inecl]) / 2, 1e-3)))
+    return out
+
+
+def eclipse_zoom(fitter, p, path, label="", min_points=2000, nbins=60):
+    """Zoom on each eclipse of each dense photometry set, with binned
+    residuals: shape errors (limb darkening, radii, spots) show up here and
+    are invisible in the full-phase plot."""
+    sets = [s for s in fitter.phot if len(s.t) >= min_points]
+    if not sets:
+        return
+    fig, axes = plt.subplots(2 * len(sets), 2, figsize=(11, 5.5 * len(sets)), squeeze=False,
+                             gridspec_kw=dict(height_ratios=[3, 2] * len(sets), hspace=0.08))
+    for i, s in enumerate(sets):
+        ph = _phase(s.t, p["P"], p["t0"])
+        res = s.flux - fitter.model_flux(p, s)
+        for j, (c, hw) in enumerate(_eclipse_windows(fitter, p, s)[:2]):
+            x = (ph - c + 0.5) % 1 - 0.5
+            win = np.abs(x) < 1.6 * hw
+            ax, axr = axes[2 * i, j], axes[2 * i + 1, j]
+            ax.plot(x[win], s.flux[win], ".", ms=1, alpha=0.2, color="0.4")
+            xx = np.linspace(-1.6 * hw, 1.6 * hw, 800)
+            ax.plot(xx, fitter.model_flux(p, s, p["t0"] + p["P"] * (xx + c)), color="C3", lw=1)
+            edges = np.linspace(-1.6 * hw, 1.6 * hw, nbins + 1)
+            b = np.digitize(x[win], edges) - 1
+            n = np.bincount(b, minlength=nbins)[:nbins]
+            mu = np.bincount(b, res[win], nbins)[:nbins] / np.maximum(n, 1)
+            sd = np.sqrt(np.maximum(np.bincount(b, res[win] ** 2, nbins)[:nbins]
+                                    / np.maximum(n, 1) - mu**2, 0))
+            ok = n > 2
+            mid = 0.5 * (edges[1:] + edges[:-1])
+            axr.errorbar(mid[ok], 1e3 * mu[ok], 1e3 * sd[ok] / np.sqrt(n[ok]), fmt="o", ms=3,
+                         color="C0")
+            axr.axhline(0, color="C3")
+            for v in (-hw, hw):
+                ax.axvline(v, color="0.8", lw=0.5)
+                axr.axvline(v, color="0.8", lw=0.5)
+            ax.set_title(f"{label} {s.name}: {'primary' if j == 0 else 'secondary'} "
+                         f"(phase {c % 1:.4f})", fontsize=9)
+            ax.set_xticklabels([])
+            axr.set_xlabel("phase from mid-eclipse")
+            axr.set_ylabel("binned O-C [ppt]")
+            ax.set_ylabel("relative flux")
+    fig.savefig(path, dpi=130, bbox_inches="tight")
+    plt.close(fig)
+
+
 def rv_curve(fitter, p, path, label=""):
     rv = fitter.rv
     fig, (ax, axr) = plt.subplots(2, 1, figsize=(7, 6), sharex=True,

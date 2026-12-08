@@ -78,18 +78,64 @@ def read_lightcurve(path) -> pd.DataFrame:
                              band="TESS", sector=sector))
 
 
-def detrend(t, f, oot, window=1.0):
-    """Divide out slow variability (spots, systematics) with a running median of
-    out-of-eclipse points only. `oot` is a boolean mask of out-of-eclipse points;
-    `window` in days should be several eclipse durations long but shorter than
-    the rotation period if the stars are spotted."""
-    t, f = np.asarray(t), np.asarray(f)
-    trend = np.full_like(f, np.nan)
+def _clipped_polyfit(x, y, deg, nsig=3.0):
+    """Polynomial fit, refitted once without upward outliers (flares)."""
+    c = np.polyfit(x, y, deg)
+    r = y - np.polyval(c, x)
+    keep = r < nsig * 1.4826 * np.median(np.abs(r)) + 1e-12
+    if keep.sum() > deg + 5 and not keep.all():
+        c = np.polyfit(x[keep], y[keep], deg)
+    return c
+
+
+def detrend(t, f, oot, window=1.0, deg=2, min_side=10):
+    """Divide out slow variability (spots, systematics).
+
+    Out of eclipse: local degree-`deg` fit to out-of-eclipse points within
+    `window` days (evaluated every window/20 and interpolated; flares clipped).
+    Across each eclipse (each run of ~oot): a degree-`deg` polynomial fitted to
+    the out-of-eclipse points on both sides, within one run-length (at least
+    0.05 d) of the edges. (A running median lags curved spot modulation and is
+    one-sided at eclipse edges, which distorts ingress/egress - exactly the
+    part of the light curve that sets the radii.)
+    """
+    t, f, oot = np.asarray(t, float), np.asarray(f, float), np.asarray(oot, bool)
     to, fo = t[oot], f[oot]
-    for i, ti in enumerate(t):
-        lo, hi = np.searchsorted(to, [ti - window / 2, ti + window / 2])
-        if hi - lo >= 5:
-            trend[i] = np.median(fo[lo:hi])
+    # local quadratic on a coarse grid, one clip of flares (upward outliers)
+    grid = np.arange(t.min(), t.max() + window / 20, window / 20)
+    gv = np.full(grid.size, np.nan)
+    lo = np.searchsorted(to, grid - window / 2)
+    hi = np.searchsorted(to, grid + window / 2)
+    for i in np.flatnonzero(hi - lo >= 10):
+        x, y = to[lo[i]:hi[i]] - grid[i], fo[lo[i]:hi[i]]
+        gv[i] = _clipped_polyfit(x, y, deg)[-1]
+    ok = np.isfinite(gv)
+    trend = np.full_like(f, np.nan)
+    if ok.any():
+        trend = np.interp(t, grid[ok], gv[ok])
+        # don't extrapolate across long gaps with no out-of-eclipse support
+        near = np.searchsorted(to, t)
+        dist = np.minimum(np.abs(t - to[np.clip(near - 1, 0, to.size - 1)]),
+                          np.abs(t - to[np.clip(near, 0, to.size - 1)]))
+        trend[dist > window] = np.nan
+
+    # polynomial bridges over each in-eclipse run (split runs at data gaps)
+    ine = np.flatnonzero(~oot)
+    if ine.size:
+        breaks = np.flatnonzero((np.diff(ine) > 1) | (np.diff(t[ine]) > 0.02)) + 1
+        for run in np.split(ine, breaks):
+            ta, tb = t[run[0]], t[run[-1]]
+            pad = max(tb - ta, 0.05)
+            left = oot & (t >= ta - pad) & (t < ta)
+            right = oot & (t > tb) & (t <= tb + pad)
+            if left.sum() < min_side or right.sum() < min_side:
+                continue                     # eclipse at a gap edge: keep the median
+            use = left | right
+            tm = 0.5 * (ta + tb)
+            c = _clipped_polyfit(t[use] - tm, f[use], deg)
+            span = (t >= ta - pad) & (t <= tb + pad)
+            trend[span] = np.polyval(c, t[span] - tm)
+
     good = np.isfinite(trend)
     trend[~good] = np.interp(t[~good], t[good], trend[good]) if good.any() else 1.0
     return f / trend

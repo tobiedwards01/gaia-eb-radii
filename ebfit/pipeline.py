@@ -206,6 +206,11 @@ def run(fitter, guess, outdir: Path, mcmc: dict, label=""):
     np.savez_compressed(outdir / "chain.npz", flat=flat, names=np.array(fitter.names),
                         **{f"derived_{k}": v for k, v in der.items()})
     plots.light_curves(fitter, p_med, outdir / "light_curves.png", label)
+    plots.eclipse_zoom(fitter, p_med, outdir / "eclipse_zoom.png", label)
+    for s in fitter.phot:    # the exact (detrended, trimmed) photometry that was fitted
+        pd.DataFrame(dict(time_btjd=s.t, flux=s.flux, flux_err=s.err,
+                          model=fitter.model_flux(p_med, s))).to_csv(
+            outdir / f"fitted_phot_{s.name}.csv", index=False)
     if fitter.rv is not None:
         plots.rv_curve(fitter, p_med, outdir / "rv_curve.png", label)
     if len(flat) > 100:
