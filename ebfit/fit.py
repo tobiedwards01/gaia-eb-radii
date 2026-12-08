@@ -219,7 +219,8 @@ class EBFitter:
               "rsum": 1e-3, "k": 1e-3, "K1": 0.1, "K2": 0.1, "gamma": 0.1}
         return np.array([sc.get(n, 1e-3) for n in self.names])
 
-    def sample(self, theta0, nwalkers=None, nsteps=5000, progress=True, seed=42):
+    def sample(self, theta0, nwalkers=None, nsteps=5000, progress=True, seed=42,
+               processes=None):
         import emcee
         ndim = len(theta0)
         nwalkers = nwalkers or max(4 * ndim, 32)
@@ -231,9 +232,16 @@ class EBFitter:
         import multiprocessing as mp
         global _ACTIVE
         _ACTIVE = self
-        ncpu = max(1, (os.cpu_count() or 1) - 1)
-        if ncpu > 1 and "fork" in mp.get_all_start_methods():
-            with mp.get_context("fork").Pool(ncpu) as pool:
+        # emcee evaluates half the walkers at a time, so more workers don't help
+        nproc = min(max(1, (os.cpu_count() or 1) - 1), nwalkers // 2, processes or 10**6)
+        if nproc > 1:
+            methods = mp.get_all_start_methods()
+            if "fork" in methods:
+                ctx, init = mp.get_context("fork"), {}
+            else:   # Windows/macOS spawn: ship the fitter to each worker once
+                ctx, init = mp.get_context("spawn"), dict(initializer=_set_active,
+                                                          initargs=(self,))
+            with ctx.Pool(nproc, **init) as pool:
                 sampler = emcee.EnsembleSampler(nwalkers, ndim, _log_prob_active, pool=pool)
                 sampler.run_mcmc(p0, nsteps, progress=progress)
         else:
@@ -245,8 +253,14 @@ class EBFitter:
 _ACTIVE = None
 
 
+def _set_active(fitter):
+    """Pool initializer for spawn-based workers (Windows)."""
+    global _ACTIVE
+    _ACTIVE = fitter
+
+
 def _log_prob_active(theta):
-    """Module-level wrapper so worker processes (forked) can call the fitter."""
+    """Module-level wrapper so worker processes can call the fitter."""
     return _ACTIVE.log_prob(theta)
 
 

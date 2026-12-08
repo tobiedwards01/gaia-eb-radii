@@ -75,3 +75,22 @@ def test_kipping_mapping_round_trip():
     q1 = (u1 + u2) ** 2
     q2 = u1 / (2 * (u1 + u2))
     assert np.allclose(kipping_to_quadratic(q1, q2), (u1, u2))
+
+
+def test_sampler_runs_with_worker_pool():
+    """Multiprocessing pool (spawn on Windows, fork elsewhere) gives finite chains."""
+    t = np.linspace(0, 10, 300)
+    P, t0 = 2.0, 0.3
+    f = model.light_curve(t, P, t0, 0.0, np.pi / 2, np.radians(88), 0.1, 0.09, 0.8)
+    phot = {"g": pd.DataFrame(dict(time_btjd=t, flux=f, flux_err=1e-3, band="G"))}
+    tr = np.linspace(0, 10, 12)
+    v1, v2 = model.radial_velocities(tr, P, t0, 0.0, np.pi / 2, 80, 90, 5)
+    rv = pd.DataFrame(dict(time_btjd=tr, rv1=v1, rv1_err=1.0, rv2=v2, rv2_err=1.0))
+    fitter = pipeline.make_fitter(phot, rv, config)
+    guess = dict(P=P, t0=t0, secosw=0.0, sesinw=0.0, cosi=np.cos(np.radians(88)), rsum=0.19,
+                 k=0.9, J_G=0.8, norm_g=1.0, lnjit_g=-8.0, K1=80.0, K2=90.0, gamma=5.0,
+                 lnjit_rv=-3.0)
+    theta0 = fitter.initial_vector({k: v for k, v in guess.items() if k in fitter.names})
+    s = fitter.sample(theta0, nwalkers=2 * len(theta0) + 2, nsteps=5, progress=False,
+                      processes=2)
+    assert np.all(np.isfinite(s.get_log_prob()))

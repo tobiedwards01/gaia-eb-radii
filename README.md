@@ -67,12 +67,68 @@ which is only ~22 autocorrelation times: use the longer default for real fits.
 | 1 | `01_select_targets.py` | `data/targets.csv`: SB2 eclipsing binaries passing the cuts in `config.SAMPLE` |
 | 2 | `02_download_gaia_epochs.py` | `data/epochs/<id>_gaia_phot.csv`, `<id>_gaia_rv.csv` |
 | 3 | `03_download_tess.py` | `data/epochs/<id>_tess.csv` |
-| 4 | `04_fit_system.py --id <id>` | `results/<id>/`: summary.json, chains, light-curve/RV/corner plots |
+| 4 | `04_fit_system.py --id <id>` | `results/<id>/`: see "Fitting a system" below |
 | 5 | `05_mass_radius_plot.py --isochrone iso.csv` | mass-radius diagram and radius offsets from the model |
 
 Tip: set `RELEASE = "gaiadr3"` in `config.py` to test steps 0-4 on DR3 first.
 DR3 has epoch photometry but no epoch RVs, so masses then come from priors on
 Gaia's SB2 orbit solution.
+
+## Fitting a system (step 4)
+
+```bash
+python scripts/04_fit_system.py --id <id> --map-only       # best fit only: minutes
+python scripts/04_fit_system.py --id <id>                  # full emcee MCMC: hours
+```
+
+Flags beyond the basics (`--no-tess`, `--bands`, `--nsteps`, `--burn`):
+
+| Flag | Effect |
+|---|---|
+| `--map-only` | Stop after the best fit, with no uncertainties. Use it to check the plots before the long MCMC |
+| `--fit-ld <bands>` | Free limb darkening for the listed bands (e.g. `TESS`), as Kipping (2013) q1/q2 with one law for both stars |
+| `--fit-l3 <bands>` | Free third light for the listed bands, e.g. crowded TESS apertures |
+| `--detrend-window <days>` | Width of the TESS detrending window (default `min(1, 0.3 P)`) |
+| `--no-refine-period` | Keep the Gaia period instead of refining it from the photometry |
+
+Recommended workflow: run with `--map-only` first, inspect
+`light_curves.png`, `eclipse_zoom.png` and `rv_curve.png`, and only then run
+the full MCMC. The MCMC spreads walkers over all but one CPU core (fork on
+Linux/macOS, spawn on Windows), up to half the number of walkers.
+
+Each system writes to `results/<source_id>/`:
+
+| File | Contents |
+|---|---|
+| `summary.json` | Best-fit and derived parameters (M, R, logg, i, e, a) with uncertainties |
+| `chain.npz` | Flattened MCMC chain and parameter names |
+| `light_curves.png` | Phase-folded photometry and model, per data set |
+| `eclipse_zoom.png` | Binned residuals around each eclipse |
+| `rv_curve.png` | RV curves; Gaia RV label swaps are marked with black x |
+| `corner_absolute.png` | Corner plot of the absolute parameters (full MCMC only) |
+| `fitted_phot_*.csv` | Fitted (detrended, trimmed) photometry with the model flux, one file per data set |
+
+With `--map-only` the chain file holds only the best-fit vector, and there is no corner plot.
+
+## Isochrone comparison (step 5)
+
+Download the BHAC15 isochrones, convert them to mass-radius CSVs, and plot
+the Gaia/TESS masses and radii against them:
+
+```bash
+curl -o data/models/BHAC15_iso.2mass http://perso.ens-lyon.fr/isabelle.baraffe/BHAC15dir/BHAC15_iso.2mass
+python scripts/make_isochrone.py --ages 1 5          # writes data/models/bhac15_1gyr.csv, bhac15_5gyr.csv
+python scripts/05_mass_radius_plot.py --isochrone data/models/bhac15_5gyr.csv data/models/bhac15_1gyr.csv
+```
+
+The lower panel shows residuals relative to the first file; the other files
+show the age spread. Output: `results/mass_radius.png` and `results/mass_radius.csv`.
+
+## Quick look
+
+`python scripts/quicklook.py` phase-folds the Gaia G photometry, the TESS
+light curves and the Gaia RVs of every downloaded target on the Gaia period,
+as a sanity check before any MCMC. Output: `results/quicklook.png`.
 
 ## The model
 
