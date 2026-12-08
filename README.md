@@ -87,7 +87,7 @@ Flags beyond the basics (`--no-tess`, `--bands`, `--nsteps`, `--burn`):
 |---|---|
 | `--map-only` | Stop after the best fit, with no uncertainties. Use it to check the plots before the long MCMC |
 | `--fit-ld <bands>` | Free limb darkening for the listed bands (e.g. `TESS`), as Kipping (2013) q1/q2 with one law for both stars |
-| `--fit-l3 <bands>` | Free third light for the listed bands, e.g. crowded TESS apertures |
+| `--fit-l3 <bands>` | Free third light for the listed bands, e.g. crowded TESS apertures, with a Gaussian prior (mean `THIRD_LIGHT`, sigma `THIRD_LIGHT_PRIOR_SIGMA` = 0.05) |
 | `--detrend-window <days>` | Width of the TESS detrending window (default `min(1, 0.3 P)`) |
 | `--no-refine-period` | Keep the Gaia period instead of refining it from the photometry |
 
@@ -156,7 +156,9 @@ cross-check of a few systems against JKTEBOP would make a good thesis section.
 3. **Limb darkening** values in `config.py` are placeholders. Interpolate Claret
    tables (Gaia G and TESS bands) at each star's Teff/log g once you have them.
 4. **Third light.** TESS pixels are 21″; check neighbours (03 warns you) and fit
-   or fix `THIRD_LIGHT`.
+   or fix `THIRD_LIGHT`. A fitted l3 has a Gaussian prior of width
+   `THIRD_LIGHT_PRIOR_SIGMA` (0.05: PDCSAP is already crowding-corrected);
+   widen it only for a known, uncorrected contaminant.
 5. **Time systems.** Gaia epochs are BJD(TCB) − 2455197.5 (VERIFY for DR4), TESS
    is BJD(TDB) − 2457000. Everything is converted to BTJD; the TCB/TDB
    difference (~tens of seconds) is negligible here.

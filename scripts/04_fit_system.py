@@ -98,23 +98,10 @@ def main():
     guess = guess_for(phot, P=P, e=e0, omega_deg=w0, K1=K1, K2=K2, gamma=gam)
     ecosw = None
 
-    if use_tess:   # e cos(omega) from the secondary-eclipse phase, not the RV pre-fit
-        meas = pipeline.measure_eclipse_phases(phot["tess"], guess)
-        if meas is None:
-            print("  WARNING: could not locate the primary eclipse in TESS; masks use the RV orbit.")
-        else:
-            guess["t0"] = meas["t0"]
-            esinw = np.sqrt(guess["secosw"] ** 2 + guess["sesinw"] ** 2) * guess["sesinw"]
-            if meas["phase_sec"] is None:
-                print(f"  WARNING: no significant secondary eclipse in TESS (deepest dip "
-                      f"{1e3 * meas['depth_sec']:.2f} ppt, bin scatter {1e3 * meas['noise']:.2f} ppt); "
-                      "e cos(omega) from the RVs sets where the masks expect it.")
-            else:
-                ecosw = pipeline.ecosw_from_secondary_phase(meas["phase_sec"], esinw)
-                old = np.sqrt(guess["secosw"] ** 2 + guess["sesinw"] ** 2) * guess["secosw"]
-                print(f"  secondary eclipse at phase {meas['phase_sec']:.4f}: e cos(omega) = "
-                      f"{ecosw:+.4f} (RV pre-fit gave {old:+.4f})")
-                guess["secosw"], guess["sesinw"] = pipeline._sqrt_e_params(ecosw, esinw)
+    if use_tess:   # e cos(omega) from the secondary-eclipse phase, not the RV pre-fit,
+                   # unless that measurement fails its sanity checks
+        guess, ecosw = pipeline.apply_eclipse_phases(
+            guess, pipeline.measure_eclipse_phases(phot["tess"], guess))
 
     raw_tess = phot["tess"].reset_index(drop=True) if use_tess else None
 
@@ -129,7 +116,7 @@ def main():
                 parts.append(s.assign(flux=tess_io.detrend(
                     s.time_btjd.to_numpy(), s.flux.to_numpy(), oot[s.index], window,
                     period=g["P"], t0=g["t0"])))
-            out["tess"] = pd.concat(parts)
+            out["tess"] = pd.concat(parts).dropna(subset=["flux"])   # detrend flags unbridgeable points as NaN
         return out
 
     def build(g_mask, g_start):
@@ -154,28 +141,10 @@ def main():
                           K1=guess["K1"], K2=guess["K2"], gamma=guess["gamma"], ecosw=ecosw)
         g_mask = {**guess, "P": g_mask["P"], "t0": g_mask["t0"], "secosw": g_mask["secosw"],
                   "sesinw": g_mask["sesinw"], "rsum": max(guess["rsum"], g_mask["rsum"])}
-    fitter, guess = build(g_mask, guess)
-
     # MAP fit, then check that every eclipse of the MAP solution lies inside the
     # detrending and trimming masks; if not, redo both around the MAP solution once
-    theta_map = fitter.optimise(fitter.initial_vector(guess))
-    p_map = fitter.unpack(theta_map)
-    miss = masks_missed(p_map, g_mask)
-    if any(miss):
-        bar = "!" * 78
-        print(f"\n{bar}\n  WARNING: the MAP solution has {miss[0]} in-eclipse TESS points outside "
-              f"the detrending mask and {miss[1]} outside the trimming mask:\n  the eclipses are "
-              "not where the starting guess put them. Redoing detrend + trim + MAP fit around the "
-              f"MAP solution.\n{bar}")
-        g_mask = dict(p_map)
-        fitter, guess = build(g_mask, p_map)
-        theta_map = fitter.optimise(fitter.initial_vector(guess))
-        p_map = fitter.unpack(theta_map)
-        miss = masks_missed(p_map, g_mask)
-        if any(miss):
-            print(f"{bar}\n  WARNING: still {miss[0]} / {miss[1]} in-eclipse points outside the "
-                  "detrending / trimming masks. Do not trust this fit; inspect the light curve."
-                  f"\n{bar}")
+    fitter, guess, theta_map, _ = pipeline.map_fit_with_mask_check(build, g_mask, guess,
+                                                                   masks_missed)
     if args.map_only:
         args.nsteps = 0
 

@@ -94,3 +94,37 @@ def test_detrend_falls_back_when_spots_not_synchronised():
     inn = ecl < 1
     assert np.max(np.abs(new - poly)[inn]) < 1e-3
     assert np.max(np.abs(new - f / spots)[inn]) < 2e-3
+
+
+@pytest.mark.parametrize("period", [1.0, None])
+def test_detrend_eclipses_cut_by_data_gaps(period):
+    """Eclipses cut by the start and end of the data and by a mid-sector gap,
+    with 3% synchronised spots. A local quadratic fitted to the few
+    out-of-eclipse points on one side and extrapolated across ~0.2 d of eclipse
+    gave a trend near zero or negative on real data (detrended flux -30..+35)
+    and 180 ppt distortion here. One-sided eclipses must be bridged by the
+    orbital harmonics (no free curvature in time) or set to NaN."""
+    from ebfit import pipeline
+    P, t0, r1, r2 = 1.0, 0.3, 0.125, 0.115
+    ld = ((0.4, 0.25), (0.45, 0.22))
+    rng = np.random.default_rng(5)
+    t = np.arange(0.22, 26.38, 2 / 1440)            # starts / ends inside an eclipse
+    t = t[(t < 13.38) | (t > 14.72)]                # gap starts / ends inside one
+    ecl = model.light_curve(t, P, t0, 0.0, np.pi / 2, np.radians(88.5), r1, r2, 0.9, *ld)
+    spots = 1 + 0.03 * np.sin(2 * np.pi * t / P + 0.7) + 0.0075 * np.sin(4 * np.pi * t / P + 0.3)
+    f = ecl * spots + 1e-3 * rng.standard_normal(t.size)
+    g = dict(P=P, t0=t0, secosw=0.0, sesinw=0.0, rsum=r1 + r2)
+    oot = ~pipeline.near_eclipse(t, g, 2.5)
+    out = tess_io.detrend(t, f, oot, window=0.3 * P, period=period, t0=t0)
+    cut = ~oot & ((t < 0.5) | ((t > 13.1) & (t < 15.0)) | (t > 26.1))
+    assert cut.sum() > 400
+    fin = np.isfinite(out)
+    assert fin[oot].all()                           # only eclipses are ever flagged
+    assert np.all((out[fin] > 0.45) & (out[fin] < 1.02))
+    dist = np.abs(out - f / spots)
+    assert np.all(dist[cut & fin] < 2e-3), 1e3 * np.nanmax(dist[cut])
+    if period:      # the harmonics can bridge these: nothing should be lost
+        assert fin.all()
+        assert np.max(dist[~oot]) < 1e-3
+    else:           # a polynomial can't: flagged, not extrapolated
+        assert not fin[cut].any() and fin[~oot & ~cut].all()

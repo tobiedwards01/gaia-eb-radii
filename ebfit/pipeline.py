@@ -26,8 +26,10 @@ def make_fitter(phot_frames: dict, rv_frame: pd.DataFrame | None, cfg, priors=No
     bands = {}
     for p in phot:
         ld1, ld2 = cfg.LIMB_DARKENING.get(p.band, ((0.5, 0.2), (0.5, 0.2)))
-        bands[p.band] = fit.BandSettings(ld1, ld2, cfg.THIRD_LIGHT.get(p.band, 0.0),
-                                         fit_l3=p.band in fit_l3, fit_ld=p.band in fit_ld)
+        bands[p.band] = fit.BandSettings(
+            ld1, ld2, cfg.THIRD_LIGHT.get(p.band, 0.0), fit_l3=p.band in fit_l3,
+            fit_ld=p.band in fit_ld,
+            l3_sigma=getattr(cfg, "THIRD_LIGHT_PRIOR_SIGMA", fit.L3_PRIOR_SIGMA))
     return fit.EBFitter(phot, rv, bands, priors or {})
 
 
@@ -43,18 +45,32 @@ def _sqrt_e_params(ecosw, esinw):
     return np.sqrt(e) * np.cos(w), np.sqrt(e) * np.sin(w)
 
 
+def _deepest_time(t, f, P):
+    """Time of the deepest part of the light curve folded on P: for dense data
+    (TESS) the minimum of a running median over phase-adjacent points (>= 3),
+    so that a single outlier cannot set it. Sparse data (Gaia alone: ~2
+    points per eclipse) keep the deepest point, since smoothing would remove
+    a lone eclipse point and one point cannot be told from an outlier."""
+    from scipy.ndimage import median_filter
+    k = int(np.clip(len(t) // 500, 3, 51)) | 1 if len(t) >= 1000 else 1
+    o = np.argsort(((t - t.min()) / P) % 1)
+    i = np.argmin(median_filter(f[o], size=k, mode="wrap"))
+    return t[o][i]
+
+
 def initial_guess(fitter: fit.EBFitter, P, t0=None, e=0.0, omega_deg=90.0,
                   K1=None, K2=None, gamma=0.0, n_random=3000, seed=1, ecosw=None):
     """Build a starting point: eclipse time from the data, orbit from the RVs,
     then a random search over the light-curve shape parameters.
     ecosw: if given (e.g. measured from the secondary-eclipse phase, see
     measure_eclipse_phases), e cos(omega) is held at this value in the RV
-    pre-fit, which then only fits e sin(omega), K1, K2, gamma."""
+    pre-fit, which then only fits e sin(omega), K1, K2, gamma. Otherwise the
+    returned dict also has 'ecosw_err', the RV pre-fit's 1-sigma error on
+    e cos(omega) (not a fit parameter; see apply_eclipse_phases)."""
     rng = np.random.default_rng(seed)
-    if t0 is None:   # deepest point in the best-sampled data set = primary eclipse
+    if t0 is None:   # deepest part of the best-sampled data set = primary eclipse
         best = max(fitter.phot, key=lambda p: len(p.t))
-        f = best.flux / np.median(best.flux)
-        t0 = best.t[np.argmin(f)]
+        t0 = _deepest_time(best.t, best.flux / np.median(best.flux), P)
     t0 = _shift_t0_to_middle(t0, P, fitter)
     w = np.radians(omega_deg)
     g = dict(P=P, t0=t0, secosw=np.sqrt(e) * np.cos(w), sesinw=np.sqrt(e) * np.sin(w),
@@ -95,6 +111,14 @@ def initial_guess(fitter: fit.EBFitter, P, t0=None, e=0.0, omega_deg=90.0,
                 best = sol
         x = unpack(best.x)
         g.update(secosw=x[0], sesinw=x[1], K1=abs(x[2]), K2=abs(x[3]), gamma=x[4])
+        if ecosw is None:   # linearised error on e cos(omega) = sqrt(e) secosw
+            n, npar = best.jac.shape
+            s2 = max(1.0, 2 * best.cost / max(n - npar, 1))
+            cov = np.linalg.pinv(best.jac.T @ best.jac) * s2
+            sc, ss = best.x[:2]
+            se = np.hypot(sc, ss)
+            grad = np.array([se + sc**2 / se, sc * ss / se]) if se > 1e-9 else np.zeros(2)
+            g["ecosw_err"] = float(np.sqrt(max(grad @ cov[:2, :2] @ grad, 0.0)))
         g["lnjit_rv"] = np.log(0.1 * np.nanmedian(np.r_[rv.err1, rv.err2]))
     elif ecosw is not None:
         g["secosw"], g["sesinw"] = _sqrt_e_params(ecosw, np.sqrt(e) * g["sesinw"])
@@ -113,8 +137,11 @@ def initial_guess(fitter: fit.EBFitter, P, t0=None, e=0.0, omega_deg=90.0,
         trial["cosi"] = rng.uniform(0, min(0.99, 1.1 * trial["rsum"]))
         for b in bands:
             trial[f"J_{b}"] = rng.uniform(0.05, 1.5)
-            if fitter.bands[b].fit_l3:
-                trial[f"l3_{b}"] = rng.uniform(*fit.L3_RANGE)
+            if fitter.bands[b].fit_l3:   # draw from the prior, inside the bounds
+                bs = fitter.bands[b]
+                lo, hi = fit.L3_RANGE
+                trial[f"l3_{b}"] = float(np.clip(rng.normal(bs.l3, bs.l3_sigma),
+                                                 lo + 1e-6, hi - 1e-6))
             if fitter.bands[b].fit_ld:   # start from the config values
                 u1, u2 = fitter.bands[b].ld1
                 trial[f"q1_{b}"] = min(0.99, max(0.01, (u1 + u2) ** 2))
@@ -152,7 +179,8 @@ def _template_chi2(ph, f, tpl):
 
 
 def refine_period(phot_frames: dict, P0, P_err=None, n_sigma=20, min_rel=2e-5, nbins=200,
-                  max_points=60000, min_dense=1000, guard_sigma=5.0, guard_dchi2=25.0):
+                  max_points=60000, min_dense=1000, guard_sigma=5.0, guard_dchi2=25.0,
+                  guard_dense_z=5.0):
     """Period search over a narrow window around P0, using all photometric data
     sets (each normalised per sector). Needed because a Gaia period error of
     ~1e-5 d grows to a visible phase shift over the ~10 yr between Gaia
@@ -172,10 +200,19 @@ def refine_period(phot_frames: dict, P0, P_err=None, n_sigma=20, min_rel=2e-5, n
       never compare the two sets, so with one TESS sector (no period
       information of its own) the answer was the Gaia-only period.
 
-    Guard: if the result is more than guard_sigma * P_err from P0 it is kept
-    only if the cross-term prefers it to the best period within guard_sigma
-    by chi^2 > guard_dchi2 (noise estimated from the cross-term residuals);
-    otherwise the best period within guard_sigma is returned. Either way a
+    Guard: if the result is more than guard_sigma * P_err from P0 it is
+    compared with the best period within guard_sigma and kept if either
+    * the cross-term prefers it by chi^2 > guard_dchi2 (noise estimated from
+      the cross-term residuals), or
+    * the densest set's own string length prefers it significantly. Its
+      improvement converts to chi^2 ~ N * dsl / sl (sl ~ N sigma^2 / var at the
+      right period). That chi^2 is noisy: a period change reorders the
+      phase-adjacent points, and for white noise the difference between two
+      unrelated orderings has sd ~ sqrt(6 N). So it must exceed
+      guard_dense_z * sqrt(6 N). Two TESS sectors years apart pin the period
+      far better than Gaia does; without this, a correct period > 5 sigma from
+      the Gaia one was rejected whenever the Gaia eclipses were noisy.
+    Otherwise the best period within guard_sigma is returned. Either way a
     warning is printed.
     """
     sets = []
@@ -195,17 +232,19 @@ def refine_period(phot_frames: dict, P0, P_err=None, n_sigma=20, min_rel=2e-5, n
     half = max(n_sigma * sig if np.isfinite(sig) else 0.0, min_rel * P0)
     step = 0.1 / nbins * P0**2 / T              # 0.1 bin of phase drift over the baseline
     grid = np.arange(P0 - half, P0 + half + step, step)
-    sl = np.zeros_like(grid)
+    sl_set = np.zeros((len(sets), grid.size))
     tref = np.median(t_all)
-    for t, f, v in sets:
+    for j, (t, f, v) in enumerate(sets):
         for i, P in enumerate(grid):
             o = np.argsort(((t - tref) / P) % 1)
-            sl[i] += np.sum(np.diff(f[o]) ** 2) / (2 * v)
+            sl_set[j, i] = np.sum(np.diff(f[o]) ** 2) / (2 * v)
+    sl = sl_set.sum(axis=0)
 
     # cross-terms against the densest set's phase template
     chi2 = np.zeros((len(sets), grid.size))
     dense = int(np.argmax([len(s[0]) for s in sets]))
-    others = [j for j in range(len(sets)) if j != dense] if len(sets[dense][0]) >= min_dense else []
+    dense_ok = len(sets[dense][0]) >= min_dense
+    others = [j for j in range(len(sets)) if j != dense] if dense_ok else []
     if others:
         td, fd, _ = sets[dense]
         nb = int(np.clip(len(td) // 15, 50, 2000))
@@ -227,14 +266,24 @@ def refine_period(phot_frames: dict, P0, P_err=None, n_sigma=20, min_rel=2e-5, n
         for j in others:   # noise variance from the residuals at the best period
             s2 = chi2[j, ib] / max(len(sets[j][0]) - 2, 1)
             dchi2 += (chi2[j, ii] - chi2[j, ib]) / s2
+        # the densest set's own evidence, in units of its reordering noise
+        z_dense = 0.0
+        if dense_ok:
+            n_d = len(sets[dense][0])
+            sl_d = sl_set[dense]
+            z_dense = n_d * (sl_d[ii] - sl_d[ib]) / sl_d[ib] / np.sqrt(6 * n_d)
         print(msg)
-        if dchi2 > guard_dchi2:
+        if dchi2 > guard_dchi2 or z_dense > guard_dense_z:
+            why = (f"the Gaia-TESS phase link prefers it by chi^2 = {dchi2:.0f}" if dchi2 > guard_dchi2
+                   else f"the densest data set alone prefers it at {z_dense:.0f} x its noise")
             print(f"  WARNING: refined period is {(best - P0) / sig:+.1f} sigma from the Gaia period; "
-                  f"kept, since the Gaia-TESS phase link prefers it by chi^2 = {dchi2:.0f}. Check the "
-                  "folded light curves.")
+                  f"kept, since {why}. Check the folded light curves.")
         else:
-            why = (f"the Gaia-TESS phase link prefers it only by chi^2 = {dchi2:.1f}" if others
-                   else "there is no dense data set to phase-link the sparse ones to")
+            if not dense_ok:
+                why = "there is no dense data set to phase-link the sparse ones to"
+            else:
+                why = (f"the densest set alone prefers it only at {z_dense:.1f} x its noise"
+                       + (f" and the Gaia-TESS phase link by chi^2 = {dchi2:.1f}" if others else ""))
             print(f"  WARNING: refined period is {(best - P0) / sig:+.1f} sigma from the Gaia period, "
                   f"but {why}: using the best period within {guard_sigma:g} sigma, "
                   f"{grid[ii]:.7f} d, instead. Check the folded light curves.")
@@ -269,7 +318,8 @@ def ecosw_from_secondary_phase(phase, esinw):
         return float(np.clip(0.5 * np.pi * (phase - 0.5), -cmax, cmax))
 
 
-def measure_eclipse_phases(df, guess, min_points=1000, nsig=6.0):
+def measure_eclipse_phases(df, guess, min_points=1000, nsig=6.0, wing_halfwidths=3.0,
+                           _dph=None):
     """Primary and secondary eclipse positions measured from dense photometry
     (TESS), so that the eclipse masks don't depend on e cos(omega) from the RV
     pre-fit (an error of 0.02-0.04 there moves the secondary out of the masks).
@@ -279,8 +329,21 @@ def measure_eclipse_phases(df, guess, min_points=1000, nsig=6.0):
     ~1/8 eclipse duration). Primary = dip within 2 durations of phase 0;
     secondary = deepest dip elsewhere, if deeper than `nsig` x the bin scatter.
     Centres are depth-weighted centroids of the bins around each minimum.
+
+    Sanity checks:
+    * the primary must be deeper than `nsig` x the bin scatter, else None.
+    * the primary's half-width is measured (contiguous bins below the
+      baseline). If the eclipse is much wider than the guess (rsum too small),
+      the measurement is redone once with the measured width: a median filter
+      shorter than the eclipse eats its core and leaves a shoulder that looked
+      like a second dip right next to the primary (e cos(omega) ~ +-0.8).
+    * secondary candidates within `wing_halfwidths` primary half-widths of
+      the primary are rejected (searched beyond that, too), and so is a
+      secondary deeper than the primary.
     Returns dict(t0=refined primary time, phase_sec=secondary phase after the
-    primary or None, depth_pri, depth_sec), or None if too few points.
+    primary or None, depth_pri, depth_sec, noise, halfwidth (phase),
+    issues=list of reasons a candidate secondary was rejected), or None if
+    there are too few points or no significant primary.
     """
     from scipy.ndimage import median_filter
     if len(df) < min_points:
@@ -291,7 +354,8 @@ def measure_eclipse_phases(df, guess, min_points=1000, nsig=6.0):
     secs = df.sector.to_numpy() if "sector" in df else np.zeros(len(df))
     o = np.argsort(t)
     t, f, secs = t[o], f[o], secs[o]
-    dph = min(max(rsum, 0.01) / np.pi, 0.2)      # eclipse duration in phase (edge-on, circular)
+    # eclipse duration in phase (edge-on, circular)
+    dph = _dph if _dph is not None else min(max(rsum, 0.01) / np.pi, 0.2)
     cad = np.median(np.diff(t))
     for sec in np.unique(secs):
         m = secs == sec
@@ -310,10 +374,10 @@ def measure_eclipse_phases(df, guess, min_points=1000, nsig=6.0):
         return (x + 0.5) % 1 - 0.5
 
     def dip(around, halfwidth):
-        """centroid phase and depth of the dip within +-halfwidth of `around`"""
+        """centroid phase, depth and minimum bin of the dip within +-halfwidth of `around`"""
         near = (np.abs(wrap(centres - around)) < halfwidth) & np.isfinite(b)
         if not near.any():
-            return None, 0.0
+            return None, 0.0, None
         imin = np.flatnonzero(near)[np.nanargmin(b[near])]
         c0 = centres[imin]
         ring = np.abs(wrap(centres - c0))
@@ -321,21 +385,133 @@ def measure_eclipse_phases(df, guess, min_points=1000, nsig=6.0):
         sel = (ring < 0.75 * dph) & np.isfinite(b)
         w = np.clip(base - b[sel], 0, None)
         if w.sum() <= 0:
-            return None, 0.0
-        return c0 + np.sum(w * wrap(centres[sel] - c0)) / w.sum(), base - b[imin]
+            return None, 0.0, None
+        return c0 + np.sum(w * wrap(centres[sel] - c0)) / w.sum(), base - b[imin], imin
 
-    c_pri, d_pri = dip(0.0, 2 * dph)
+    c_pri, d_pri, i_pri = dip(0.0, 2 * dph)
     if c_pri is None:
         return None
     away = np.abs(wrap(centres - c_pri)) > 2 * dph
     noise = 1.4826 * np.nanmedian(np.abs(b[away] - np.nanmedian(b[away])))
-    cand = away & np.isfinite(b)
-    c_sec, d_sec = (dip(centres[cand][np.argmin(b[cand])], dph) if cand.any() else (None, 0.0))
+    if not d_pri > nsig * noise:
+        print(f"  WARNING: primary eclipse in TESS not significant (depth {1e3 * d_pri:.2f} ppt, "
+              f"bin scatter {1e3 * noise:.2f} ppt).")
+        return None
+
+    # primary half-width: contiguous run of bins below the baseline (1-bin gaps allowed)
+    base0 = np.nanmedian(b[away])
+    low = np.where(np.isfinite(b), b, base0) < base0 - 3 * noise
+    low |= np.roll(low, 1) & np.roll(low, -1)
+
+    def run(step):
+        k = 0
+        while k < nb // 2 and low[(i_pri + (k + 1) * step) % nb]:
+            k += 1
+        return k
+
+    hw = (max(run(1), run(-1)) + 0.5) / nb
+    if _dph is None and 2 * hw > 1.5 * dph and 2 * hw < 0.4:
+        print(f"  primary eclipse is {2 * hw / dph:.1f} x wider than the starting guess "
+              "implies: remeasuring with the measured width.")
+        return measure_eclipse_phases(df, guess, min_points, nsig, wing_halfwidths, _dph=2 * hw)
+    hw = max(hw, 0.5 * dph)
+
+    issues = []
+    excl = max(2 * dph, wing_halfwidths * hw)
+    cand = (np.abs(wrap(centres - c_pri)) > excl) & np.isfinite(b)
+    c_sec, d_sec, _ = (dip(centres[cand][np.argmin(b[cand])], dph) if cand.any()
+                       else (None, 0.0, None))
     if c_sec is None or d_sec < nsig * noise:
         c_sec = None
+    elif abs(wrap(c_sec - c_pri)) < wing_halfwidths * hw:
+        issues.append(f"the candidate secondary is only {abs(wrap(c_sec - c_pri)) / hw:.1f} primary "
+                      "half-widths from the primary: it is the primary's wing")
+        c_sec = None
+    notes = []
+    if c_sec is not None and d_sec > d_pri + max(3 * noise, 0.02 * d_pri):
+        # Still a valid measurement: t0 (and the RV pre-fit's omega) refer to the
+        # shallower eclipse, and the eclipse spacing gives e cos(omega) in that
+        # same convention. The fit sorts out which star is hotter via J.
+        notes.append(f"the secondary ({1e3 * d_sec:.1f} ppt) is deeper than the eclipse at t0 "
+                     f"({1e3 * d_pri:.1f} ppt): t0 is on the shallower eclipse (J > 1)")
     return dict(t0=t0 + c_pri * P, depth_pri=float(d_pri), depth_sec=float(d_sec),
                 phase_sec=None if c_sec is None else float((c_sec - c_pri) % 1),
-                noise=float(noise))
+                noise=float(noise), halfwidth=float(hw), issues=issues, notes=notes)
+
+
+def apply_eclipse_phases(guess, meas, max_dev=0.05, n_sigma=5.0):
+    """Starting guess updated from a measure_eclipse_phases result: t0 from the
+    TESS primary and e cos(omega) from the secondary phase (with e sin(omega)
+    from the guess, i.e. the RVs). Falls back to the guess's (RV pre-fit)
+    e cos(omega), with a warning, if there is no usable secondary or if the
+    measured value differs from it by more than max(max_dev, n_sigma x
+    guess['ecosw_err']); the error comes from the RV pre-fit, and without it
+    (no epoch RVs) that comparison is skipped.
+    Returns (new guess, measured e cos(omega) or None)."""
+    g = dict(guess)
+    bar = "!" * 78
+    if meas is None:
+        print("  WARNING: could not locate the primary eclipse in TESS; masks use the RV orbit.")
+        return g, None
+    g["t0"] = meas["t0"]
+    e = g["secosw"] ** 2 + g["sesinw"] ** 2
+    esinw, old = np.sqrt(e) * g["sesinw"], np.sqrt(e) * g["secosw"]
+    if meas.get("issues"):
+        print(f"\n{bar}\n  WARNING: " + ";\n  ".join(meas["issues"]) + ".\n  Ignoring it: "
+              f"e cos(omega) from the RVs ({old:+.4f}) sets where the masks expect the "
+              f"secondary. Check the folded TESS light curve.\n{bar}")
+        return g, None
+    if meas["phase_sec"] is None:
+        print(f"  WARNING: no significant secondary eclipse in TESS (deepest dip "
+              f"{1e3 * meas['depth_sec']:.2f} ppt, bin scatter {1e3 * meas['noise']:.2f} ppt); "
+              "e cos(omega) from the RVs sets where the masks expect it.")
+        return g, None
+    for n in meas.get("notes", []):
+        print(f"  NOTE: {n}.")
+    ecosw = ecosw_from_secondary_phase(meas["phase_sec"], esinw)
+    print(f"  secondary eclipse at phase {meas['phase_sec']:.4f}: e cos(omega) = "
+          f"{ecosw:+.4f} (RV pre-fit gave {old:+.4f})")
+    err = g.get("ecosw_err")
+    if err is not None and np.isfinite(err):
+        lim = max(max_dev, n_sigma * err)
+        if abs(ecosw - old) > lim:
+            print(f"\n{bar}\n  WARNING: that differs from the RV pre-fit by {abs(ecosw - old):.3f} "
+                  f"(> {lim:.3f} = max({max_dev:g}, {n_sigma:g} sigma_RV)): implausible, so the "
+                  f"dip at phase {meas['phase_sec']:.4f} is probably not the secondary.\n  Using "
+                  f"the RV e cos(omega). Check the folded TESS light curve.\n{bar}")
+            return g, None
+    g["secosw"], g["sesinw"] = _sqrt_e_params(ecosw, esinw)
+    return g, ecosw
+
+
+def map_fit_with_mask_check(build, g_mask, g_start, masks_missed):
+    """MAP fit, then check that every eclipse of the MAP solution lies inside
+    the detrending and trimming masks; if not, redo both around the MAP
+    solution once and refit.
+    build(g_mask, g_start) -> (fitter, starting dict) detrends + trims with
+    masks from g_mask; masks_missed(p, g_mask) -> (n outside the detrending
+    mask, n outside the trimming mask).
+    Returns (fitter, starting dict, theta_map, misses after the last fit)."""
+    fitter, guess = build(g_mask, g_start)
+    theta_map = fitter.optimise(fitter.initial_vector(guess))
+    p_map = fitter.unpack(theta_map)
+    miss = masks_missed(p_map, g_mask)
+    if any(miss):
+        bar = "!" * 78
+        print(f"\n{bar}\n  WARNING: the MAP solution has {miss[0]} in-eclipse TESS points outside "
+              f"the detrending mask and {miss[1]} outside the trimming mask:\n  the eclipses are "
+              "not where the starting guess put them. Redoing detrend + trim + MAP fit around the "
+              f"MAP solution.\n{bar}")
+        g_mask = dict(p_map)
+        fitter, guess = build(g_mask, p_map)
+        theta_map = fitter.optimise(fitter.initial_vector(guess))
+        p_map = fitter.unpack(theta_map)
+        miss = masks_missed(p_map, g_mask)
+        if any(miss):
+            print(f"{bar}\n  WARNING: still {miss[0]} / {miss[1]} in-eclipse points outside the "
+                  "detrending / trimming masks. Do not trust this fit; inspect the light curve."
+                  f"\n{bar}")
+    return fitter, guess, theta_map, miss
 
 
 def eclipse_mask_check(t, p_fit, p_mask, inflate, depth=1e-4):

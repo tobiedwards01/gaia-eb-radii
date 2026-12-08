@@ -68,5 +68,9 @@ LIMB_DARKENING = {
     "TESS": ((0.40, 0.25), (0.45, 0.22)),
 }
 THIRD_LIGHT = {"G": 0.0, "TESS": 0.0}   # TESS pixels are big: check contamination
+# Bands freed with --fit-l3 get a Gaussian prior on l3: mean THIRD_LIGHT[band],
+# this sigma (hard bounds fit.L3_RANGE). PDCSAP is crowding-corrected, so l3 ~ 0;
+# widen this only for a known, uncorrected contaminant.
+THIRD_LIGHT_PRIOR_SIGMA = 0.05
 
 MCMC = dict(nsteps=10000, burn=3000, thin=10, nwalkers=None)   # ~15-30 min per system on a laptop

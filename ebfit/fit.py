@@ -10,7 +10,8 @@ Free parameters (names used everywhere in the outputs):
     K1, K2, gamma, lnjit_rv    RV semi-amplitudes, systemic velocity [km/s]
 
 Limb darkening and third light are held fixed per band (see config.py) unless
-freed per band: l3_<band> (L3_RANGE), q1_<band>, q2_<band> (Kipping 2013).
+freed per band: l3_<band> (Gaussian prior, see L3_RANGE), q1_<band>, q2_<band>
+(Kipping 2013).
 """
 
 from __future__ import annotations
@@ -24,11 +25,18 @@ from scipy.optimize import minimize
 
 from . import model
 
-# Allowed third light (fraction of the binary's flux). Negative values are
-# allowed: PDCSAP fluxes are already corrected for crowding, so the true l3 is
-# ~0 and an over-correction makes it slightly negative; a prior truncated at 0
-# would bias l3 (and so the eclipse depths and radii) high.
-L3_RANGE = (-0.3, 0.9)
+# Free third light (fraction of the binary's flux) has a Gaussian prior
+# centred on the band's THIRD_LIGHT value (0 by default) with width
+# BandSettings.l3_sigma (config.THIRD_LIGHT_PRIOR_SIGMA), inside these hard
+# bounds. Negative values are allowed: PDCSAP fluxes are already corrected for
+# crowding, so the true l3 is ~0 and an over-correction makes it slightly
+# negative; a prior truncated at 0 would bias l3 (and so the eclipse depths and
+# radii) high. A flat wide prior instead let l3 soak up detrending and
+# limb-darkening errors, and l3 trades off directly against the radii. The
+# lower bound keeps the model flux (f + l3) / (1 + l3) positive for eclipses
+# up to 90% deep.
+L3_RANGE = (-0.1, 0.9)
+L3_PRIOR_SIGMA = 0.05
 
 def kipping_to_quadratic(q1, q2):
     """Kipping (2013): uniform q1, q2 in [0,1] map onto all physical (u1, u2)."""
@@ -58,8 +66,9 @@ class RVSet:
 class BandSettings:
     ld1: tuple = (0.5, 0.2)
     ld2: tuple = (0.5, 0.2)
-    l3: float = 0.0
+    l3: float = 0.0          # fixed value, or the prior centre if fit_l3
     fit_l3: bool = False     # if True, third light is a free parameter l3_<band>
+    l3_sigma: float = L3_PRIOR_SIGMA   # width of the Gaussian prior on l3_<band>
     fit_ld: bool = False     # if True, quadratic LD (shared by both stars) is free:
                              # Kipping (2013) q1_<band>, q2_<band>, each in [0, 1]
 
@@ -136,6 +145,9 @@ class EBFitter:
             if n[:3] in ("q1_", "q2_") and not 0 < v < 1:
                 return -np.inf
         lp = 0.0
+        for b, s in self.bands.items():
+            if s.fit_l3 and f"l3_{b}" in p:
+                lp += -0.5 * ((p[f"l3_{b}"] - s.l3) / s.l3_sigma) ** 2
         for n, (mu, sig) in self.gaussian_priors.items():
             lp += -0.5 * ((p[n] - mu) / sig) ** 2
         return lp

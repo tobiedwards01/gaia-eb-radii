@@ -110,45 +110,103 @@ def _bridge_design(t, tm, hw, deg, period, t0, nharm):
     return np.column_stack(cols)
 
 
+def _harmonic_bridge(t, f, oot, local, span, tm, hw, deg, period, t0, nharm, min_pts):
+    """Harmonics of the orbital phase plus a degree-`deg` polynomial in time,
+    fitted to the out-of-eclipse points within `hw` of `tm` and evaluated on
+    `span`; None unless it follows that light as well as the short local fit
+    `local` does (it won't if the spots are not synchronised, or change within
+    the window)."""
+    use = oot & (np.abs(t - tm) <= hw)
+    dd = (deg, period, t0, nharm)
+    if use.sum() < 2 * nharm + deg + 1 + min_pts:
+        return None
+    A = _bridge_design(t[use], tm, hw, *dd)
+    c = _clipped_lstsq(A, f[use])
+    rh = _mad_std(f[use] - A @ c)
+    rl = _mad_std(f[use] - local[use])
+    if not (np.isfinite(rl) and rh <= 1.2 * rl):
+        return None
+    return _bridge_design(t[span], tm, hw, *dd) @ c
+
+
+def _plausible(b, fref, lref):
+    """Is the bridge `b` a believable trend, given the out-of-eclipse flux `fref`
+    near it and the local trend `lref` there? It must be positive and stay
+    within the range the local trend covers there, give or take 10 x the
+    point-to-point scatter (or half that range, for spot minima that fall
+    inside the mask)."""
+    lr = lref[np.isfinite(lref)]
+    if not np.all(np.isfinite(b)) or np.any(b <= 0) or lr.size < 2:
+        return False
+    noise = _mad_std(fref - lref)
+    m = max(10 * noise if np.isfinite(noise) else 0.0, 0.5 * np.ptp(lr), 1e-3)
+    return b.min() >= lr.min() - m and b.max() <= lr.max() + m
+
+
 def detrend(t, f, oot, window=1.0, deg=2, min_side=10, period=None, t0=0.0, nharm=2,
-            bridge_halfwidth=None, min_gap_frac=0.05):
+            bridge_halfwidth=None, min_gap_frac=0.05, max_hole=0.25):
     """Divide out slow variability (spots, systematics). Call once per sector.
 
+    Returns f / trend, with NaN where no trend could be trusted (eclipses cut
+    by a data gap that can't be bridged safely): callers must drop those.
+
     Out of eclipse: local degree-`deg` fit to out-of-eclipse points within
-    `window` days (evaluated every window/20 and interpolated; flares clipped).
+    `window` days (evaluated every window/20 and interpolated; flares clipped;
+    not extrapolated beyond the points it was fitted to).
 
-    Across each eclipse (each run of ~oot) the trend is bridged by a model fitted
-    only to out-of-eclipse points on both sides (a running median lags curved
-    spot modulation and is one-sided at eclipse edges, which distorts
-    ingress/egress - exactly the part of the light curve that sets the radii):
+    Across each eclipse (each run of ~oot; runs are split at data gaps longer
+    than `max_hole` days) the trend is bridged by a model fitted only to
+    out-of-eclipse points (a running median lags curved spot modulation and is
+    one-sided at eclipse edges, which distorts ingress/egress - exactly the
+    part of the light curve that sets the radii):
 
-    * `period` given (recommended): spots on stars in close binaries co-rotate
-      with the orbit, so the bridge is `nharm` harmonics of the orbital phase
-      (phase zero at `t0`) plus a degree-`deg` polynomial in time for slow
-      changes, fitted to the out-of-eclipse points within `bridge_halfwidth`
-      (default 0.75 P, at least 3 run lengths) of the eclipse centre. Those
-      points cover every out-of-eclipse phase, so the harmonics are pinned
-      down on the same orbit(s) and interpolate the masked phases exactly for
-      synchronised spots. (A quadratic in time cannot: with the pipeline's
-      mask, 2.5 x the radius sum, the gap is ~0.2 P at r1 + r2 = 0.24 and a
-      quadratic over it biased r1, r2 by ~+1%/-1% for 3% spots.) Used only
-      for gaps longer than `min_gap_frac` x P (shorter ones are bridged well
-      by the polynomial below) and only if, on the points it was fitted to,
-      its residual scatter is within 20% of that of the local `window` fit;
-      otherwise (spots not synchronised, or evolving within the window) the
-      polynomial bridge is used.
-    * `period` None: degree-`deg` polynomial in time fitted to the points within
-      one run length (at least 0.05 d) of the edges.
+    * Only if there are >= `min_side` out-of-eclipse points within one run
+      length (at least 0.05 d) of BOTH edges of the run (plus the length of a
+      data hole of up to `max_hole` days right next to that edge):
+
+      - `period` given (recommended): spots on stars in close binaries
+        co-rotate with the orbit, so the bridge is `nharm` harmonics of the
+        orbital phase (phase zero at `t0`) plus a degree-`deg` polynomial in
+        time for slow changes, fitted to the out-of-eclipse points within
+        `bridge_halfwidth` (default 0.75 P, at least 3 run lengths) of the
+        eclipse centre. Those points cover every out-of-eclipse phase, so the
+        harmonics are pinned down on the same orbit(s) and interpolate the
+        masked phases exactly for synchronised spots. (A quadratic in time
+        cannot: with the pipeline's mask, 2.5 x the radius sum, the gap is
+        ~0.2 P at r1 + r2 = 0.24 and a quadratic over it biased r1, r2 by
+        ~+1%/-1% for 3% spots.) Used only for gaps longer than
+        `min_gap_frac` x P (shorter ones are bridged well by the polynomial
+        below) and only if, on the points it was fitted to, its residual
+        scatter is within 20% of that of the local `window` fit; otherwise
+        (spots not synchronised, or evolving within the window) the
+        polynomial bridge is used.
+      - otherwise: degree-`deg` polynomial in time fitted to the points within
+        one run length of the edges.
+
+    * One-sided support (an eclipse cut by the start or end of the data or a
+      gap): polynomials are never extrapolated. With `period` given, the
+      harmonics plus only a linear term in time are fitted to the
+      out-of-eclipse points within 2 x the bridge half-width, and used if they
+      follow that light as well as above. Otherwise the run is set to NaN.
+
+    Every bridge must also pass a sanity check (positive, and within the range
+    of the local trend nearby give or take 10 x the scatter); a final guard
+    sets to NaN any trend that is non-positive, outside 0.5-1.5 x the sector's
+    out-of-eclipse median, or more than max(10 MAD, 0.05) from it.
     """
     t, f, oot = np.asarray(t, float), np.asarray(f, float), np.asarray(oot, bool)
     to, fo = t[oot], f[oot]
-    # local quadratic on a coarse grid, one clip of flares (upward outliers)
-    grid = np.arange(t.min(), t.max() + window / 20, window / 20)
+    # local quadratic on a coarse grid, one clip of flares (upward outliers);
+    # only where the grid point is inside the span of the points (no extrapolation)
+    step = window / 20
+    grid = np.arange(t.min(), t.max() + step, step)
     gv = np.full(grid.size, np.nan)
     lo = np.searchsorted(to, grid - window / 2)
     hi = np.searchsorted(to, grid + window / 2)
     for i in np.flatnonzero(hi - lo >= 10):
         x, y = to[lo[i]:hi[i]] - grid[i], fo[lo[i]:hi[i]]
+        if x[0] > step or x[-1] < -step:
+            continue
         gv[i] = _clipped_polyfit(x, y, deg)[-1]
     ok = np.isfinite(gv)
     trend = np.full_like(f, np.nan)
@@ -160,38 +218,55 @@ def detrend(t, f, oot, window=1.0, deg=2, min_side=10, period=None, t0=0.0, nhar
                           np.abs(t - to[np.clip(near, 0, to.size - 1)]))
         trend[dist > window] = np.nan
 
-    # bridges over each in-eclipse run (split runs at data gaps)
+    # bridges over each in-eclipse run (split runs at long data gaps)
     local = trend.copy()
+    flag = np.zeros(t.size, bool)
     ine = np.flatnonzero(~oot)
     if ine.size:
-        breaks = np.flatnonzero((np.diff(ine) > 1) | (np.diff(t[ine]) > 0.02)) + 1
+        breaks = np.flatnonzero((np.diff(ine) > 1) | (np.diff(t[ine]) > max_hole)) + 1
         for run in np.split(ine, breaks):
             ta, tb = t[run[0]], t[run[-1]]
             tm = 0.5 * (ta + tb)
             pad = max(tb - ta, 0.05)
-            left = oot & (t >= ta - pad) & (t < ta)
-            right = oot & (t > tb) & (t <= tb + pad)
-            if left.sum() < min_side or right.sum() < min_side:
-                continue        # eclipse at a gap edge: keep the interpolated local trend
-            span = (t >= ta - pad) & (t <= tb + pad)
-            if period and tb - ta > min_gap_frac * period:
-                hw = bridge_halfwidth or max(0.75 * period, 0.5 * (tb - ta) + pad)
-                use = oot & (np.abs(t - tm) <= hw)
-                dd = (deg, period, t0, nharm)
-                A = _bridge_design(t[use], tm, hw, *dd)
-                c = _clipped_lstsq(A, f[use])
-                # use it only if it follows the out-of-eclipse light as well as
-                # the short local fit does (it won't if the spots are not
-                # synchronised, or change within the window)
-                rh = _mad_std(f[use] - A @ c)
-                rl = _mad_std(f[use] - local[use])
-                if np.isfinite(rl) and rh <= 1.2 * rl:
-                    trend[span] = _bridge_design(t[span], tm, hw, *dd) @ c
-                    continue
-            use = left | right
-            c = _clipped_polyfit(t[use] - tm, f[use], deg)
-            trend[span] = np.polyval(c, t[span] - tm)
+            # support must be close to each edge; a data hole of up to
+            # `max_hole` days right next to the run widens that side by its length
+            hole_l = ta - t[run[0] - 1] if run[0] > 0 else np.inf
+            hole_r = t[run[-1] + 1] - tb if run[-1] + 1 < t.size else np.inf
+            pad_l = pad + (hole_l if hole_l <= max_hole else 0.0)
+            pad_r = pad + (hole_r if hole_r <= max_hole else 0.0)
+            left = oot & (t >= ta - pad_l) & (t < ta)
+            right = oot & (t > tb) & (t <= tb + pad_r)
+            span = (t >= ta - pad_l) & (t <= tb + pad_r)
+            two_sided = left.sum() >= min_side and right.sum() >= min_side
+            hw = bridge_halfwidth or max(0.75 * period if period else window,
+                                         0.5 * (tb - ta) + pad)
+            ref = oot & (np.abs(t - tm) <= hw)
+            cands = []          # candidate trends on `span`, best first
+
+            if two_sided:
+                if period and tb - ta > min_gap_frac * period:
+                    cands.append(_harmonic_bridge(t, f, oot, local, span, tm, hw,
+                                                  deg, period, t0, nharm, min_side))
+                use = left | right
+                c = _clipped_polyfit(t[use] - tm, f[use], deg)
+                cands.append(np.polyval(c, t[span] - tm))
+            elif period:        # eclipse cut by a gap: no polynomial extrapolation
+                cands.append(_harmonic_bridge(t, f, oot, local, span, tm, 2 * hw,
+                                              min(deg, 1), period, t0, nharm, min_side))
+            for b in cands:
+                if b is not None and _plausible(b[~oot[span]], f[ref], local[ref]):
+                    trend[span] = b
+                    break
+            else:
+                flag[run] = True
 
     good = np.isfinite(trend)
     trend[~good] = np.interp(t[~good], t[good], trend[good]) if good.any() else 1.0
-    return f / trend
+    # final guard: never divide by a trend that can't be right
+    if fo.size:
+        med = np.median(fo)
+        bound = min(max(10 * _mad_std(fo), 0.05), 0.5 * med)
+        flag |= ~(trend > 0) | (np.abs(trend - med) > bound)
+    out = f / trend
+    out[flag] = np.nan
+    return out
