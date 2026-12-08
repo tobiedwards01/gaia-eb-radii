@@ -24,7 +24,14 @@ ap.add_argument("--no-tess", action="store_true")
 ap.add_argument("--bands", nargs="*", default=["G"], help="Gaia bands to fit (G, BP, RP)")
 ap.add_argument("--nsteps", type=int, default=config.MCMC["nsteps"])
 ap.add_argument("--burn", type=int, default=config.MCMC["burn"])
-ap.add_argument("--detrend-window", type=float, default=1.0, help="days")
+ap.add_argument("--detrend-window", type=float, default=None,
+                help="days (default: min(1, 0.3 P), since spots rotate with the orbit)")
+ap.add_argument("--fit-l3", nargs="*", default=[], help="bands with free third light, e.g. TESS")
+ap.add_argument("--fit-ld", nargs="*", default=[],
+                help="bands with free limb darkening (one law for both stars), e.g. TESS")
+ap.add_argument("--map-only", action="store_true",
+                help="stop after the best fit (minutes, not hours): check the plots first")
+ap.add_argument("--no-refine-period", action="store_true")
 args = ap.parse_args()
 
 sid = args.id
@@ -54,32 +61,55 @@ if rv is None:
 
 P = float(row.P_days)
 e0 = float(row.eccentricity) if np.isfinite(row.eccentricity) else 0.0
-w0 = float(row.arg_periastron) if np.isfinite(row.arg_periastron) else 90.0  # VERIFY convention
+w0 = float(row.arg_periastron) if np.isfinite(row.arg_periastron) else 90.0  # start only
 K1 = float(row.semi_amplitude_primary) if np.isfinite(row.semi_amplitude_primary) else None
 K2 = float(row.semi_amplitude_secondary) if np.isfinite(row.semi_amplitude_secondary) else None
 gam = float(row.center_of_mass_velocity) if np.isfinite(row.center_of_mass_velocity) else 0.0
 
+if rv is not None and K1 and K2:   # gross outliers: further from gamma than any orbit allows
+    lim = 1.6 * (K1 + K2)
+    for c in ("rv1", "rv2"):
+        bad = (rv[c] - gam).abs() > lim
+        if bad.any():
+            print(f"  dropping {bad.sum()} {c} outlier(s): {rv.loc[bad, c].round(1).tolist()} km/s")
+            rv.loc[bad, c] = np.nan
+
+# ------------------------------------------------------------------ period
+if not args.no_refine_period:
+    P, *_ = pipeline.refine_period(phot, P, float(row.period_error))
+
+
+def subsample(frames, n=15000):
+    """Cheap version of the data for building starting guesses."""
+    return {k: d.iloc[:: max(1, len(d) // n)] for k, d in frames.items()}
+
+
+def guess_for(frames, **kw):
+    f = pipeline.make_fitter(subsample(frames), rv, config, priors, args.fit_l3, args.fit_ld)
+    return pipeline.initial_guess(f, **kw)
+
+
 # ------------------------------------------------------------------ guess
-fitter = pipeline.make_fitter(phot, rv, config, priors)
-guess = pipeline.initial_guess(fitter, P=P, e=e0, omega_deg=w0, K1=K1, K2=K2, gamma=gam)
+guess = guess_for(phot, P=P, e=e0, omega_deg=w0, K1=K1, K2=K2, gamma=gam)
 
 if use_tess:   # detrend TESS using only out-of-eclipse points, per sector
-    lc = phot["tess"]
+    window = args.detrend_window or min(1.0, 0.3 * P)
+    lc = phot["tess"].reset_index(drop=True)
     oot = ~pipeline.near_eclipse(lc.time_btjd, guess, inflate=2.5)
     parts = []
     for _, s in lc.groupby("sector"):
-        m = oot[lc.index.get_indexer(s.index)]
         parts.append(s.assign(flux=tess_io.detrend(s.time_btjd.to_numpy(), s.flux.to_numpy(),
-                                                   m, args.detrend_window)))
+                                                   oot[s.index], window)))
     phot["tess"] = pd.concat(parts)
-    fitter = pipeline.make_fitter(phot, rv, config, priors)
-    guess = pipeline.initial_guess(fitter, P=guess["P"], t0=guess["t0"],
-                                   e=guess["secosw"] ** 2 + guess["sesinw"] ** 2,
-                                   omega_deg=np.degrees(np.arctan2(guess["sesinw"], guess["secosw"])),
-                                   K1=guess["K1"], K2=guess["K2"], gamma=guess["gamma"])
+    guess = guess_for(phot, P=guess["P"], t0=guess["t0"],
+                      e=guess["secosw"] ** 2 + guess["sesinw"] ** 2,
+                      omega_deg=np.degrees(np.arctan2(guess["sesinw"], guess["secosw"])),
+                      K1=guess["K1"], K2=guess["K2"], gamma=guess["gamma"])
 
-fitter = pipeline.make_fitter(pipeline.trim_photometry(phot, guess), rv, config, priors)
+fitter = pipeline.make_fitter(pipeline.trim_photometry(phot, guess), rv, config, priors, args.fit_l3, args.fit_ld)
 guess = {k: v for k, v in guess.items() if k in fitter.names}
+if args.map_only:
+    args.nsteps = 0
 
 out = config.RESULTS / str(sid)
 summary = pipeline.run(fitter, guess, out,
@@ -91,6 +121,9 @@ print("\nAbsolute parameters:")
 for k in ("M1", "M2", "R1", "R2", "logg1", "logg2", "inc_deg", "e", "a"):
     d = summary["derived"][k]
     print(f"  {k:8s} {d['value']:.4f}  -{d['err_minus']:.4f} +{d['err_plus']:.4f}")
-print(f"\nchain length / max autocorrelation time = {summary['chain_length_over_tau']:.1f}"
-      " (aim for > 50; rerun with more --nsteps if lower)")
+if not args.map_only:
+    print(f"\nchain length / max autocorrelation time = {summary['chain_length_over_tau']:.1f}"
+          " (aim for > 50; rerun with more --nsteps if lower)")
+else:
+    print("\n(best fit only: no uncertainties. Rerun without --map-only for the MCMC.)")
 print(f"Outputs in {out}")

@@ -44,10 +44,16 @@ def rv_curve(fitter, p, path, label=""):
     ax.plot(ph_t[o], m2[o], color="C1")
     v1, v2 = fitter.model_rv(p, rv.t)
     ph = _phase(rv.t, p["P"], p["t0"])
-    ax.errorbar(ph, rv.rv1, rv.err1, fmt="o", ms=4, color="C0", label="primary")
-    ax.errorbar(ph, rv.rv2, rv.err2, fmt="s", ms=4, color="C1", label="secondary")
-    axr.errorbar(ph, rv.rv1 - v1, rv.err1, fmt="o", ms=4, color="C0")
-    axr.errorbar(ph, rv.rv2 - v2, rv.err2, fmt="s", ms=4, color="C1")
+    sw = fitter.rv_swap_probability(p) > 0.5 if fitter.rv_allow_swaps else np.zeros(len(rv.t), bool)
+    a1, e1 = np.where(sw, rv.rv2, rv.rv1), np.where(sw, rv.err2, rv.err1)   # relabelled
+    a2, e2 = np.where(sw, rv.rv1, rv.rv2), np.where(sw, rv.err1, rv.err2)
+    ax.errorbar(ph, a1, e1, fmt="o", ms=4, color="C0", label="primary")
+    ax.errorbar(ph, a2, e2, fmt="s", ms=4, color="C1", label="secondary")
+    if sw.any():
+        ax.plot(np.r_[ph[sw], ph[sw]], np.r_[a1[sw], a2[sw]], "x", color="k", ms=7,
+                label=f"Gaia labels swapped ({sw.sum()})")
+    axr.errorbar(ph, a1 - v1, e1, fmt="o", ms=4, color="C0")
+    axr.errorbar(ph, a2 - v2, e2, fmt="s", ms=4, color="C1")
     axr.axhline(0, color="0.4")
     ax.set_ylabel("RV [km/s]")
     axr.set_ylabel("O - C")

@@ -28,14 +28,19 @@ TABLE_ORBIT = f"{RELEASE}.nss_two_body_orbit"
 RETRIEVAL_PHOT = "EPOCH_PHOTOMETRY"
 RETRIEVAL_RV = "EPOCH_PARAMETERS_RVS_DOUBLE" if RELEASE == "gaiadr4" else None
 
-# Gaia epoch times are "Gaia time" = BJD(TCB) - 2455197.5. VERIFY for DR4.
+# Gaia epoch times are "Gaia time" = BJD(TCB) - 2455197.5 (DR4 epochs span
+# 1769-3652, i.e. Oct 2014 - Dec 2019, consistent with this zero point).
 GAIA_TIME_ZERO_JD = 2455197.5
 
 # Column overrides, used only if the automatic detection in ebfit/gaia_io.py
 # fails. Map our names -> the archive's column names, e.g.
 # RV_COLUMNS = {"time": "obs_time", "rv1": "radial_velocity_1", ...}
 PHOT_COLUMNS = {}
-RV_COLUMNS = {}
+RV_COLUMNS = {   # verified against the DR4 EPOCH_PARAMETERS_RVS_DOUBLE product, Dec 2026
+    "time": "obs_time_rv",
+    "rv1": "radial_velocity_primary", "rv1_err": "radial_velocity_primary_error",
+    "rv2": "radial_velocity_secondary", "rv2_err": "radial_velocity_secondary_error",
+}
 
 # ---------------------------------------------------------------- sample cuts
 # Default science case: low-mass (K/M dwarf) main-sequence double-lined EBs,
@@ -45,6 +50,10 @@ SAMPLE = dict(
     parallax_over_error_min=10,
     bp_rp_min=1.2,             # ~K5 and later; set to 0 for all colours
     abs_g_min=4.0,             # rough cut to remove giants
+    period_min=1.0,            # days; shorter are mostly contact (W UMa) binaries,
+                               # which this spherical-star model cannot fit
+    msini_max=2.0,             # Msun; larger minimum masses for these red dwarfs
+                               # mean a spurious Gaia orbit solution
     ruwe_max=None,             # binaries often have high RUWE; leave off at first
     require_sb2=True,          # need K2 for both masses
     max_rows=5000,

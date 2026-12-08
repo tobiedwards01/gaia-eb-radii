@@ -25,7 +25,8 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 
 ap = argparse.ArgumentParser()
-ap.add_argument("--isochrone", type=Path)
+ap.add_argument("--isochrone", type=Path, nargs="+",
+                help="one or more CSVs (mass, radius); residuals use the first")
 ap.add_argument("--include-demo", action="store_true")
 args = ap.parse_args()
 
@@ -49,14 +50,23 @@ ax = axes[0, 0]
 ax.errorbar(df.M, df.R, xerr=df.M_err, yerr=df.R_err, fmt="o", ms=4, color="C0")
 ax.set_ylabel(r"$R\,[R_\odot]$")
 if args.isochrone:
-    iso = pd.read_csv(args.isochrone).sort_values("mass")
-    ax.plot(iso.mass, iso.radius, color="C3", label=args.isochrone.stem)
+    isos = [pd.read_csv(f).sort_values("mass") for f in args.isochrone]
+    for i, (f, iso) in enumerate(zip(args.isochrone, isos)):
+        ax.plot(iso.mass, iso.radius, color=f"C{3 + i}", lw=1, label=f.stem, zorder=0)
     ax.legend()
+    ax.set_xlim(0.9 * df.M.min() - 0.02, 1.05 * df.M.max() + 0.02)
+    ax.set_ylim(0.9 * df.R.min() - 0.02, 1.1 * df.R.max() + 0.02)
+    iso = isos[0]
     Rm = np.interp(df.M, iso.mass, iso.radius)
     df["dR_pct"] = 100 * (df.R - Rm) / Rm
     df["dR_err_pct"] = 100 * df.R_err / Rm
     axr = axes[1, 0]
     axr.errorbar(df.M, df.dR_pct, yerr=df.dR_err_pct, fmt="o", ms=4, color="C0")
+    for i, other in enumerate(isos[1:], start=1):   # age spread, relative to the first
+        mm = np.linspace(df.M.min(), df.M.max(), 50)
+        r0 = np.interp(mm, iso.mass, iso.radius)
+        axr.plot(mm, 100 * (np.interp(mm, other.mass, other.radius) - r0) / r0,
+                 color=f"C{3 + i}", lw=1)
     axr.axhline(0, color="C3")
     axr.set_ylabel(r"$(R_{obs}-R_{model})/R_{model}$ [%]")
 axes[-1, 0].set_xlabel(r"$M\,[M_\odot]$")

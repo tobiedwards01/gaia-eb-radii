@@ -11,3 +11,5 @@ data/targets.csv
 results/*
 !results/demo_gaia_plus_tess/
 results/demo_gaia_plus_tess/chain.npz
+data/*_cache.csv
+data/models/*.2mass

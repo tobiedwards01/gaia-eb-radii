@@ -24,6 +24,12 @@ from scipy.optimize import minimize
 from . import model
 
 
+def kipping_to_quadratic(q1, q2):
+    """Kipping (2013): uniform q1, q2 in [0,1] map onto all physical (u1, u2)."""
+    sq = np.sqrt(q1)
+    return 2 * sq * q2, sq * (1 - 2 * q2)
+
+
 @dataclass
 class PhotSet:
     name: str            # e.g. "gaia_G" or "tess_s14"
@@ -47,6 +53,9 @@ class BandSettings:
     ld1: tuple = (0.5, 0.2)
     ld2: tuple = (0.5, 0.2)
     l3: float = 0.0
+    fit_l3: bool = False     # if True, third light is a free parameter l3_<band>
+    fit_ld: bool = False     # if True, quadratic LD (shared by both stars) is free:
+                             # Kipping (2013) q1_<band>, q2_<band>, each in [0, 1]
 
 
 @dataclass
@@ -55,10 +64,15 @@ class EBFitter:
     rv: RVSet | None
     bands: dict                         # band -> BandSettings
     gaussian_priors: dict = field(default_factory=dict)   # name -> (mu, sigma)
+    rv_allow_swaps: bool = True   # Gaia sometimes swaps the two stars' RV labels
 
     def __post_init__(self):
         names = ["P", "t0", "secosw", "sesinw", "cosi", "rsum", "k"]
         names += [f"J_{b}" for b in sorted({p.band for p in self.phot})]
+        names += [f"l3_{b}" for b in sorted({p.band for p in self.phot}) if self.bands[b].fit_l3]
+        for b in sorted({p.band for p in self.phot}):
+            if self.bands[b].fit_ld:
+                names += [f"q1_{b}", f"q2_{b}"]
         for p in self.phot:
             names += [f"norm_{p.name}", f"lnjit_{p.name}"]
         names += ["K1", "K2", "gamma"]
@@ -86,8 +100,12 @@ class EBFitter:
     def model_flux(self, p, pset, t=None):
         e, omega, inc, r1, r2 = self.orbit(p)
         b = self.bands[pset.band]
+        ld1, ld2 = b.ld1, b.ld2
+        if b.fit_ld:
+            ld1 = ld2 = kipping_to_quadratic(p[f"q1_{pset.band}"], p[f"q2_{pset.band}"])
         f = model.light_curve(pset.t if t is None else t, p["P"], p["t0"], e, omega,
-                              inc, r1, r2, p[f"J_{pset.band}"], b.ld1, b.ld2, b.l3)
+                              inc, r1, r2, p[f"J_{pset.band}"], ld1, ld2,
+                              p.get(f"l3_{pset.band}", b.l3))
         return p[f"norm_{pset.name}"] * f
 
     def model_rv(self, p, t):
@@ -107,6 +125,10 @@ class EBFitter:
                 return -np.inf
             if n.startswith("lnjit") and not -15 < v < 5:
                 return -np.inf
+            if n.startswith("l3_") and not 0 <= v < 0.9:
+                return -np.inf
+            if n[:3] in ("q1_", "q2_") and not 0 < v < 1:
+                return -np.inf
         lp = 0.0
         for n, (mu, sig) in self.gaussian_priors.items():
             lp += -0.5 * ((p[n] - mu) / sig) ** 2
@@ -122,12 +144,37 @@ class EBFitter:
         for s in self.phot:
             ll += self._gauss(s.flux - self.model_flux(p, s), s.err, p[f"lnjit_{s.name}"])
         if self.rv is not None:
-            v1, v2 = self.model_rv(p, self.rv.t)
-            for obs, err, mod in ((self.rv.rv1, self.rv.err1, v1),
-                                  (self.rv.rv2, self.rv.err2, v2)):
-                m = np.isfinite(obs)
-                ll += self._gauss(obs[m] - mod[m], err[m], p["lnjit_rv"])
+            ll += self.rv_log_likelihood(p)
         return ll
+
+    @staticmethod
+    def _gauss_each(resid, err, lnjit):
+        var = err**2 + np.exp(2 * lnjit)
+        out = -0.5 * (resid**2 / var + np.log(2 * np.pi * var))
+        return np.where(np.isfinite(out), out, 0.0)      # missing RV -> no information
+
+    def rv_log_likelihood(self, p):
+        """Per epoch, either the labels are right or the two stars are swapped.
+        With rv_allow_swaps the epoch likelihood is the equal-weight mixture of
+        both; away from conjunction one term dominates, so a swapped epoch costs
+        nothing but log 2 instead of wrecking K1 and K2."""
+        rv = self.rv
+        v1, v2 = self.model_rv(p, rv.t)
+        j = p["lnjit_rv"]
+        same = self._gauss_each(rv.rv1 - v1, rv.err1, j) + self._gauss_each(rv.rv2 - v2, rv.err2, j)
+        if not self.rv_allow_swaps:
+            return float(np.sum(same))
+        swap = self._gauss_each(rv.rv1 - v2, rv.err1, j) + self._gauss_each(rv.rv2 - v1, rv.err2, j)
+        return float(np.sum(np.logaddexp(same, swap) - np.log(2)))
+
+    def rv_swap_probability(self, p):
+        """Posterior probability, per epoch, that the Gaia labels are swapped."""
+        rv = self.rv
+        v1, v2 = self.model_rv(p, rv.t)
+        j = p["lnjit_rv"]
+        same = self._gauss_each(rv.rv1 - v1, rv.err1, j) + self._gauss_each(rv.rv2 - v2, rv.err2, j)
+        swap = self._gauss_each(rv.rv1 - v2, rv.err1, j) + self._gauss_each(rv.rv2 - v1, rv.err2, j)
+        return 1 / (1 + np.exp(np.clip(same - swap, -700, 700)))
 
     def log_prob(self, theta):
         p = self.unpack(theta)

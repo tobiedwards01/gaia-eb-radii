@@ -14,16 +14,28 @@ import numpy as np
 import pandas as pd
 
 
-def find_tic(ra, dec, radius_arcsec=10.0):
-    """Nearest TIC entry to a position. Check Tmag looks sensible for the star."""
+def find_tic(ra, dec, pmra=0.0, pmdec=0.0, gmag=None, epoch=2017.5, radius_arcsec=10.0):
+    """TIC entry for a Gaia source.
+
+    TIC positions are at epoch J2000, Gaia DR4's at J2017.5, so nearby stars
+    can have moved many arcsec: the Gaia position is first moved back to J2000
+    with its proper motion. Among TIC stars within `radius_arcsec` the one
+    closest in position, with Tmag close to what the Gaia G suggests, wins.
+    Returns (tic_id, table_of_neighbours)."""
     import astropy.units as u
     from astropy.coordinates import SkyCoord
     from astroquery.mast import Catalogs
-    c = SkyCoord(ra * u.deg, dec * u.deg)
-    tab = Catalogs.query_region(c, radius=radius_arcsec * u.arcsec, catalog="TIC")
+    dt = 2000.0 - epoch
+    dec0 = dec + (pmdec or 0.0) * dt / 3.6e6
+    ra0 = ra + (pmra or 0.0) * dt / 3.6e6 / np.cos(np.radians(dec))
+    tab = Catalogs.query_region(SkyCoord(ra0 * u.deg, dec0 * u.deg),
+                                radius=radius_arcsec * u.arcsec, catalog="TIC")
     if len(tab) == 0:
         return None, None
-    tab.sort("dstArcSec")
+    score = np.asarray(tab["dstArcSec"], float)
+    if gmag is not None:   # for red stars Tmag is ~0.5-1.5 mag brighter than G
+        score = score + 3.0 * np.abs(np.asarray(tab["Tmag"], float) - (gmag - 1.0))
+    tab = tab[np.argsort(score)]
     return int(tab["ID"][0]), tab
 
 
@@ -38,7 +50,9 @@ def download_lightcurves(tic: int, outdir: Path):
         if len(obs) == 0:
             continue
         prods = Observations.get_product_list(obs)
-        prods = prods[[str(d).endswith("lc.fits") for d in prods["productFilename"]]]
+        # 2-min "lc.fits" only: 20-s "fast-lc.fits" files duplicate the same sectors
+        prods = prods[[str(d).endswith("lc.fits") and not str(d).endswith("fast-lc.fits")
+                       for d in prods["productFilename"]]]
         if len(prods) == 0:
             continue
         man = Observations.download_products(prods, download_dir=str(outdir))
@@ -53,6 +67,10 @@ def read_lightcurve(path) -> pd.DataFrame:
     with fits.open(path) as h:
         d = h[1].data
         sector = h[0].header.get("SECTOR", -1)
+        crowd = h[1].header.get("CROWDSAP")
+        if crowd is not None and crowd < 0.5:
+            print(f"  WARNING sector {sector}: CROWDSAP={crowd:.3f}, i.e. only {100 * crowd:.0f}% of the "
+                  "aperture flux is from this TIC star. Wrong TIC match, or a blended target.")
         t, f, e, q = (np.array(d[c], float) for c in ("TIME", "PDCSAP_FLUX", "PDCSAP_FLUX_ERR", "QUALITY"))
     m = np.isfinite(t) & np.isfinite(f) & np.isfinite(e) & (q == 0)
     med = np.median(f[m])

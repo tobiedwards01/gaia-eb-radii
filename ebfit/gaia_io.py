@@ -17,39 +17,79 @@ BTJD_ZERO = 2457000.0
 
 
 # ------------------------------------------------------------------ queries
-def target_query(cfg) -> str:
-    s = cfg.SAMPLE
-    where = [f"g.phot_g_mean_mag < {s['gmag_max']}",
-             f"g.parallax_over_error > {s['parallax_over_error_min']}",
-             f"g.bp_rp > {s['bp_rp_min']}",
-             f"g.phot_g_mean_mag + 5 * LOG10(g.parallax / 100.0) > {s['abs_g_min']}"]
-    if s.get("ruwe_max"):
-        where.append(f"g.ruwe < {s['ruwe_max']}")
-    if s.get("require_sb2"):
-        where.append("o.semi_amplitude_secondary IS NOT NULL")
+def orbit_query(cfg) -> str:
+    """Gaia orbit solutions (SB2 only if required). Kept to a single table:
+    anonymous archive jobs are killed after 60 s, so joins with the
+    eclipsing-binary table and gaia_source are done separately (eb_query,
+    source_query) and merged locally."""
+    sb2 = "WHERE semi_amplitude_secondary IS NOT NULL" if cfg.SAMPLE.get("require_sb2") else ""
     return f"""
-SELECT TOP {s['max_rows']}
-  g.source_id, g.ra, g.dec, g.parallax, g.parallax_over_error,
-  g.phot_g_mean_mag, g.bp_rp, g.ruwe,
-  eb.frequency AS eb_frequency, eb.global_ranking AS eb_ranking,
-  o.nss_solution_type, o.period, o.period_error,
-  o.eccentricity, o.eccentricity_error,
-  o.arg_periastron, o.arg_periastron_error,
-  o.semi_amplitude_primary, o.semi_amplitude_primary_error,
-  o.semi_amplitude_secondary, o.semi_amplitude_secondary_error,
-  o.center_of_mass_velocity, o.center_of_mass_velocity_error
-FROM {cfg.TABLE_SOURCE} AS g
-JOIN {cfg.TABLE_EB} AS eb ON eb.source_id = g.source_id
-JOIN {cfg.TABLE_ORBIT} AS o ON o.source_id = g.source_id
-WHERE {' AND '.join(where)}
-ORDER BY g.phot_g_mean_mag
+SELECT source_id, solution_type AS nss_solution_type,
+  period, period_error, eccentricity, eccentricity_error,
+  arg_periastron, arg_periastron_error,
+  semi_amplitude_primary, semi_amplitude_primary_error,
+  semi_amplitude_secondary, semi_amplitude_secondary_error,
+  center_of_mass_velocity, center_of_mass_velocity_error,
+  inclination AS gaia_inclination, inclination_error AS gaia_inclination_error,
+  r_sphere_sum AS gaia_r_sphere_sum, mass_ratio AS gaia_mass_ratio,
+  eclipse_time_primary AS gaia_eclipse_time_primary,
+  rv_n_good_obs_primary, rv_n_good_obs_secondary
+FROM {cfg.TABLE_ORBIT}
+{sb2}
 """
 
 
-def run_query(adql: str):
+def eb_query(cfg, source_ids) -> str:
+    ids = ", ".join(str(int(i)) for i in source_ids)
+    return f"""
+SELECT source_id, frequency AS eb_frequency, global_ranking AS eb_ranking
+FROM {cfg.TABLE_EB}
+WHERE source_id IN ({ids})
+"""
+
+
+def source_query(cfg, source_ids) -> str:
+    ids = ", ".join(str(int(i)) for i in source_ids)
+    return f"""
+SELECT source_id, ra, dec, pmra, pmdec, parallax, parallax_over_error,
+  phot_g_mean_mag, bp_rp, ruwe
+FROM {cfg.TABLE_SOURCE}
+WHERE source_id IN ({ids})
+"""
+
+
+def apply_cuts(df, cfg):
+    s = cfg.SAMPLE
+    mg = df.phot_g_mean_mag + 5 * np.log10(df.parallax.where(df.parallax > 0) / 100.0)
+    keep = ((df.phot_g_mean_mag < s["gmag_max"]) & (df.parallax_over_error > s["parallax_over_error_min"])
+            & (df.bp_rp > s["bp_rp_min"]) & (mg > s["abs_g_min"]))
+    if s.get("ruwe_max"):
+        keep &= df.ruwe < s["ruwe_max"]
+    P = df.period.where(np.isfinite(df.period), 1 / df.eb_frequency)
+    e = df.eccentricity.fillna(0)
+    # minimum masses M sin^3 i from the Gaia SB2 orbit [Msun]
+    fac = 1.036149e-7 * (1 - e**2) ** 1.5 * (df.semi_amplitude_primary + df.semi_amplitude_secondary) ** 2 * P
+    df = df.assign(m1_sin3i=fac * df.semi_amplitude_secondary, m2_sin3i=fac * df.semi_amplitude_primary)
+    if s.get("period_min"):
+        keep &= P > s["period_min"]
+    if s.get("msini_max"):
+        keep &= ~(df.m1_sin3i > s["msini_max"])
+    return df[keep.fillna(False)].head(s["max_rows"])
+
+
+def run_query(adql: str, tries=5, wait=20):
+    """Async ADQL query, retried: the archive returns sporadic HTTP 500s under load."""
+    import time
     from astroquery.gaia import Gaia
     Gaia.ROW_LIMIT = -1
-    return Gaia.launch_job_async(adql).get_results()
+    for i in range(tries):
+        try:
+            return Gaia.launch_job_async(adql).get_results()
+        except Exception as err:  # noqa: BLE001
+            if i == tries - 1:
+                raise
+            print(f"  query failed ({str(err)[:80]}); retry {i + 1}/{tries - 1} in {wait}s")
+            time.sleep(wait)
 
 
 def describe_schema(release: str, out_path: Path, pattern=r"eclips|nss_|epoch|vari_summ|gaia_source$"):
@@ -80,7 +120,7 @@ def download_epoch_products(source_ids, data_release, retrieval_type, outdir: Pa
     for start in range(0, len(ids), 500):                 # archive limit per call
         chunk = ids[start:start + 500]
         res = Gaia.load_data(ids=chunk, data_release=data_release,
-                             retrieval_type=retrieval_type, data_structure="INDIVIDUAL",
+                             retrieval_type=retrieval_type, data_structure="DATAMODEL_STANDARD",
                              format="votable", verbose=False)
         for key, tabs in res.items():
             for tab in tabs:
@@ -144,8 +184,8 @@ def normalise_photometry(table, zero_jd, overrides=None) -> pd.DataFrame:
         frames = []
         for b, pre in (("G", "g"), ("BP", "bp"), ("RP", "rp")):
             tcol = _find(cols, [f"{pre}_transit_time", f"{pre}_obs_time"], ov.get(f"time_{b}"))
-            fcol = _find(cols, [f"{pre}_transit_flux"], ov.get(f"flux_{b}"))
-            ecol = _find(cols, [f"{pre}_transit_flux_error"], ov.get(f"flux_err_{b}"))
+            fcol = _find(cols, [f"{pre}_flux", f"{pre}_transit_flux"], ov.get(f"flux_{b}"))
+            ecol = _find(cols, [f"{pre}_flux_error", f"{pre}_transit_flux_error"], ov.get(f"flux_err_{b}"))
             if tcol and fcol and ecol and fcol != ecol:
                 frames.append(pd.DataFrame(dict(time=df[tcol], flux=df[fcol],
                                                 flux_err=df[ecol], band=b)))
@@ -193,6 +233,17 @@ def normalise_rv_double(table, zero_jd, overrides=None) -> pd.DataFrame:
         raise KeyError(f"Could not identify RV columns {missing}. Columns are:\n  "
                        + "\n  ".join(cols) + "\nSet RV_COLUMNS in config.py.")
     out = pd.DataFrame({k: df[v].to_numpy(float) for k, v in m.items()})
+    # DR4: drop epochs flagged invalid, and add the barycentric time correction
+    for comp in ("1", "2"):
+        flag = _find(cols, [f"rv_validity_flag_{'primary' if comp == '1' else 'secondary'}"])
+        if flag and flag in df:
+            bad = ~df[flag].fillna(False).astype(bool).to_numpy()
+            out.loc[bad, f"rv{comp}"] = np.nan
+    if "rv_assumed_sb2" in df:
+        out = out[df["rv_assumed_sb2"].fillna(False).astype(bool).to_numpy()]
+        df = df[df["rv_assumed_sb2"].fillna(False).astype(bool)]
+    if "obs_time_bary_corr" in df:   # nanoseconds
+        out["time"] = out["time"] + df["obs_time_bary_corr"].to_numpy(float) / 86400e9
     out["time_btjd"] = gaia_time_to_btjd(out.pop("time"), zero_jd)
     out = out[np.isfinite(out.time_btjd)]
     return out[["time_btjd", "rv1", "rv1_err", "rv2", "rv2_err"]].sort_values("time_btjd")

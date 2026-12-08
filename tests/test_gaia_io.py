@@ -60,5 +60,7 @@ def test_rv_overrides():
 
 def test_query_mentions_tables():
     import config
-    q = gaia_io.target_query(config)
+    q = gaia_io.orbit_query(config)
     assert config.TABLE_ORBIT in q and "semi_amplitude_secondary IS NOT NULL" in q
+    assert "IN (1, 2)" in gaia_io.source_query(config, [1, 2])
+    assert "IN (3)" in gaia_io.eb_query(config, [3])

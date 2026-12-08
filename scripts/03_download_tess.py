@@ -28,13 +28,15 @@ ids = args.ids or targets.index[: args.n].tolist()
 
 for sid in ids:
     row = targets.loc[sid]
-    tic, near = tess_io.find_tic(row.ra, row.dec)
+    tic, near = tess_io.find_tic(row.ra, row.dec, row.get("pmra", 0.0), row.get("pmdec", 0.0),
+                                 row.phot_g_mean_mag)
     if tic is None:
         print(f"{sid}: no TIC match")
         continue
     if len(near) > 1:
         print(f"{sid}: TIC {tic}; {len(near) - 1} other TIC stars within 10\" "
               "(check contamination / set THIRD_LIGHT)")
+    print(f"{sid}: G={row.phot_g_mean_mag:.2f}, TIC {tic} Tmag={float(near['Tmag'][0]):.2f}")
     files = tess_io.download_lightcurves(tic, config.DATA / "tess_raw" / str(sid))
     if not files:
         print(f"{sid}: TIC {tic} has no SPOC / TESS-SPOC light curves")

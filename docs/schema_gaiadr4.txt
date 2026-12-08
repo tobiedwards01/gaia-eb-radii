@@ -1,0 +1,1589 @@
+# Tables in gaiadr4: 120
+gaiadr4.alerts_mixedin_sourceids
+gaiadr4.all_source_astrometry
+gaiadr4.all_source_flags
+gaiadr4.all_source_match
+gaiadr4.all_source_photometry
+gaiadr4.all_source_rvs
+gaiadr4.ap_chem
+gaiadr4.ap_class
+gaiadr4.ap_class_ir
+gaiadr4.ap_emission
+gaiadr4.ap_hot
+gaiadr4.ap_rvs
+gaiadr4.ap_rvs_epoch
+gaiadr4.ap_xp
+gaiadr4.ap_xp_epoch
+gaiadr4.ap_xp_supp
+gaiadr4.asteroid_family_proper_elements
+gaiadr4.astrometric_satellite_detections
+gaiadr4.astrometric_satellite_phys_model
+gaiadr4.bam_observation
+gaiadr4.bh_two_body_orbit
+gaiadr4.bright_source_astrometry
+gaiadr4.commanded_scan_law
+gaiadr4.crowded_field_coverage_map
+gaiadr4.crowded_field_image_summary
+gaiadr4.crowded_field_source
+gaiadr4.crowded_field_source_environment_match
+gaiadr4.dr3_neighbourhood
+gaiadr4.frame_rotator_source
+gaiadr4.gaia_crf4
+gaiadr4.gaia_crf4_external_names
+gaiadr4.gaia_exoplanet_candidates
+gaiadr4.gaia_gap
+gaiadr4.gaia_source
+gaiadr4.gaia_source_environment
+gaiadr4.gaia_source_simulation
+gaiadr4.galaxy_candidates
+gaiadr4.galaxy_morphology_input_list
+gaiadr4.gbms
+gaiadr4.gbms_multiples
+gaiadr4.gbms_selection_function
+gaiadr4.gbot_observation
+gaiadr4.grav_lens_combination
+gaiadr4.grav_lens_component
+gaiadr4.grav_lens_input_list
+gaiadr4.grav_lens_observation
+gaiadr4.grav_lens_outlier
+gaiadr4.grav_lens_redshift
+gaiadr4.gum_galaxy
+gaiadr4.gum_mw
+gaiadr4.gum_qso
+gaiadr4.gum_sn
+gaiadr4.interstellar_medium_params
+gaiadr4.interstellar_medium_spectra
+gaiadr4.lmc_smc_members
+gaiadr4.m31_m33_members
+gaiadr4.nearest_stars_dynamics
+gaiadr4.nss_acceleration_astro
+gaiadr4.nss_acceleration_astro_supp
+gaiadr4.nss_masses
+gaiadr4.nss_masses_supp
+gaiadr4.nss_multiple_orbits
+gaiadr4.nss_multiple_orbits_supp
+gaiadr4.nss_multiplicity
+gaiadr4.nss_non_linear_spectro
+gaiadr4.nss_orbital_alternative_validation_criteria_k1_a0
+gaiadr4.nss_orbital_alternative_validation_criteria_k1_a23
+gaiadr4.nss_orbital_alternative_validation_criteria_k2_a0
+gaiadr4.nss_resolved_pair
+gaiadr4.nss_resolved_pair_supp
+gaiadr4.nss_two_body_orbit
+gaiadr4.nss_two_body_orbit_supp
+gaiadr4.nss_vim_fl
+gaiadr4.oa_neuron_information
+gaiadr4.oa_neuron_xp_spectra
+gaiadr4.onboard_detection_af_xp
+gaiadr4.onboard_detection_rvs
+gaiadr4.onboard_sso_af_detection
+gaiadr4.optical_pair
+gaiadr4.qso_candidates
+gaiadr4.qso_morphology_input_list
+gaiadr4.resolved_pair_orbit
+gaiadr4.rv_combined_orbital_solutions
+gaiadr4.rv_constrained_multiple_systems
+gaiadr4.rv_constrained_single_systems
+gaiadr4.rvs_transit_description
+gaiadr4.rvs_two_body_orbit
+gaiadr4.science_alerts
+gaiadr4.spurious_signal
+gaiadr4.sso_alerts
+gaiadr4.sso_observation
+gaiadr4.sso_reflectance_spectrum
+gaiadr4.sso_source
+gaiadr4.synthetic_photometry_gspc
+gaiadr4.total_galactic_extinction_map
+gaiadr4.total_galactic_extinction_map_opt
+gaiadr4.training_sources_dsc
+gaiadr4.training_sources_uca_oa
+gaiadr4.uca_neuron_information
+gaiadr4.uca_neuron_xp_spectra
+gaiadr4.vari_agn
+gaiadr4.vari_cepheid
+gaiadr4.vari_classifier_feature
+gaiadr4.vari_classifier_result
+gaiadr4.vari_compact_companion
+gaiadr4.vari_eclipsing_binary
+gaiadr4.vari_flaring_star
+gaiadr4.vari_gvd_classifier_feature
+gaiadr4.vari_long_period_variable
+gaiadr4.vari_microlensing
+gaiadr4.vari_planetary_transit
+gaiadr4.vari_pms_oscillator
+gaiadr4.vari_rad_vel_statistics
+gaiadr4.vari_rotation_modulation
+gaiadr4.vari_rrlyrae
+gaiadr4.vari_short_timescale
+gaiadr4.vari_summary
+gaiadr4.vari_unsupervised
+gaiadr4.vari_yso
+gaiadr4.xp_summary
+
+## gaiadr4.ap_rvs_epoch
+  solution_id                                           Solution Identifier
+  source_id                                             Unique source identifier
+  transit_id                                            Transit Identifier
+  observation_time                         d            Barycentric light-travel time corrected timestamp for each observation
+  delta_rv_gspspec                         km.s**-1     Radial velocity deviation from CU6 solution from GSP-Spec
+  teff_gspspec                             K            Effective temperature from GSP-Spec MatisseGauguin using epoch RVS spectra and Monte Carlo
+  teff_gspspec_lower                       K            16th percentile of effective temperature from GSP-Spec MatisseGauguin using epoch RVS spec
+  teff_gspspec_upper                       K            84th percentile of effective temperature from GSP-Spec MatisseGauguin using epoch RVS spec
+  logg_gspspec                             log(cm.s**-2) Logarithm of the stellar surface gravity from GSP-Spec MatisseGauguin using epoch RVS spec
+  logg_gspspec_lower                       log(cm.s**-2) 16th percentile of the logarithm of the stellar surface gravity from GSP-Spec MatisseGaugu
+  logg_gspspec_upper                       log(cm.s**-2) 84th percentile of the logarithm of the stellar surface gravity from GSP-Spec MatisseGaugu
+  mh_gspspec                               'dex'        Global metallicity [M/H] from GSP-Spec MatisseGauguin using epoch RVS spectra and Monte Ca
+  mh_gspspec_lower                         'dex'        16th percentile of global metallicity [M/H] from GSP-Spec MatisseGauguin using epoch RVS s
+  mh_gspspec_upper                         'dex'        84th percentile of global metallicity [M/H] from GSP-Spec MatisseGauguin using epoch RVS s
+  alphafe_gspspec                          'dex'        Abundance of alpha-elements [alpha/Fe] with respect to iron from GSP-Spec MatisseGauguin u
+  alphafe_gspspec_lower                    'dex'        16th percentile of the abundance of alpha-elements [alpha/Fe] with respect to iron from GS
+  alphafe_gspspec_upper                    'dex'        84th percentile of the abundance of alpha-elements [alpha/Fe] with respect to iron from GS
+  fem_gspspec                              'dex'        Abundance of neutral iron [Fe/M] from GSP-Spec MatisseGauguin using epoch RVS spectra and 
+  fem_gspspec_lower                        'dex'        16th percentile of the abundance of neutral iron [Fe/M] from GSP-Spec MatisseGauguin using
+  fem_gspspec_upper                        'dex'        84th percentile of the abundance of neutral iron [Fe/M] from GSP-Spec MatisseGauguin using
+  fem_gspspec_nlines                                    Number of lines used for [Fe/M] abundance estimation from epoch RVS spectra
+  fem_gspspec_linescatter                  'dex'        Uncertainty estimation of [Fe/M] abundance determined from epoch RVS spectra using N lines
+  fem_gspspec_ulim                         'dex'        Minimum value of [Fe/M] that can be measured.
+  sife_gspspec                             'dex'        Abundance of Silicon [Si/Fe] from GSP-Spec MatisseGauguin using epoch RVS spectra and Mont
+  sife_gspspec_lower                       'dex'        16th percentile of the abundance of silicon [Si/Fe] from GSP-Spec MatisseGauguin using epo
+  sife_gspspec_upper                       'dex'        84th percentile of the abundance of silicon [Si/Fe] from GSP-Spec MatisseGauguin using epo
+  sife_gspspec_nlines                                   Number of lines used for [Si/Fe] abundance estimation from epoch RVS spectra
+  sife_gspspec_linescatter                 'dex'        Uncertainty estimation of [Si/Fe] abundance determined from epoch RVS spectra using N line
+  sife_gspspec_ulim                        'dex'        Minimum value of [Si/Fe] that can be measured.
+  cafe_gspspec                             'dex'        Abundance of Calcium [Ca/Fe] from GSP-Spec MatisseGauguin using epoch RVS spectra and Mont
+  cafe_gspspec_lower                       'dex'        16th percentile of the abundance of Calcium [Ca/Fe] from GSP-Spec MatisseGauguin using epo
+  cafe_gspspec_upper                       'dex'        84th percentile of the abundance of Calcium [Ca/Fe] from GSP-Spec MatisseGauguin using epo
+  cafe_gspspec_nlines                                   Number of lines used for [Ca/Fe] abundance estimation from epoch RVS spectra
+  cafe_gspspec_linescatter                 'dex'        Uncertainty estimation of [Ca/Fe] abundance determined from epoch RVS spectra using N line
+  cafe_gspspec_ulim                        'dex'        Minimum value of [Ca/Fe] that can be measured.
+  tife_gspspec                             'dex'        Abundance of Titanium [Ti/Fe] from GSP-Spec MatisseGauguin using epoch RVS spectra and Mon
+  tife_gspspec_lower                       'dex'        16th percentile of the abundance of Titanium [Ti/Fe] from GSP-Spec MatisseGauguin using ep
+  tife_gspspec_upper                       'dex'        84th percentile of the abundance of Titanium [Ti/Fe] from GSP-Spec MatisseGauguin using ep
+  tife_gspspec_nlines                                   Number of lines used for [Ti/Fe] abundance estimation from epoch RVS spectra
+  tife_gspspec_linescatter                 'dex'        Uncertainty estimation of [Ti/Fe] abundance determined from epoch RVS spectra using N line
+  tife_gspspec_ulim                        'dex'        Minimum value of [Ti/Fe] that can be measured.
+  mgfe_gspspec                             'dex'        Abundance of Magnesium [Mg/Fe] from GSP-Spec MatisseGauguin using epoch RVS spectra and Mo
+  mgfe_gspspec_lower                       'dex'        16th percentile of the abundance of Magnesium [Mg/Fe] from GSP-Spec MatisseGauguin using e
+  mgfe_gspspec_upper                       'dex'        84th percentile of the abundance of Magnesium [Mg/Fe] from GSP-Spec MatisseGauguin using e
+  mgfe_gspspec_nlines                                   Number of lines used for [Mg/Fe] abundance estimation from epoch RVS spectra
+  mgfe_gspspec_linescatter                 'dex'        Uncertainty estimation of [Mg/Fe] abundance determined from epoch RVS spectra using N line
+  mgfe_gspspec_ulim                        'dex'        Minimum value of [Mg/Fe] that can be measured.
+  ndfe_gspspec                             'dex'        Abundance of neodymium [Nd/Fe] from GSP-Spec MatisseGauguin using epoch RVS spectra and Mo
+  ndfe_gspspec_lower                       'dex'        16th percentile of the abundance of neodymium [Nd/Fe] from GSP-Spec MatisseGauguin using e
+  ndfe_gspspec_upper                       'dex'        84th percentile of the abundance of neodymium [Nd/Fe] from GSP-Spec MatisseGauguin using e
+  ndfe_gspspec_nlines                                   Number of lines used for [Nd/Fe] abundance estimation from epoch RVS spectra
+  ndfe_gspspec_linescatter                 'dex'        Uncertainty estimation of [Nd/Fe] abundance determined from epoch RVS spectra using N line
+  ndfe_gspspec_ulim                        'dex'        Minimum value of [Nd/Fe] that can be measured.
+  feiim_gspspec                            'dex'        Abundance of ionised iron [FeII/M] from GSP-Spec MatisseGauguin using RVS spectra and Mont
+  feiim_gspspec_lower                      'dex'        16th percentile of the abundance of ionised iron [FeII/M] from GSP-Spec MatisseGauguin usi
+  feiim_gspspec_upper                      'dex'        84th percentile of the abundance of ionised iron [FeII/M] from GSP-Spec MatisseGauguin usi
+  feiim_gspspec_nlines                                  Number of lines used for [FeII/M] abundance estimation from epoch RVS spectra
+  feiim_gspspec_linescatter                'dex'        Uncertainty estimation of [FeII/M] abundance determined from epoch RVS spectra using N lin
+  feiim_gspspec_ulim                       'dex'        Minimum value of [FeII/M] that can be measured.
+  sfe_gspspec                              'dex'        Abundance of Sulphur [S/Fe] from GSP-Spec MatisseGauguin using epoch RVS spectra and Monte
+  sfe_gspspec_lower                        'dex'        16th percentile of the abundance of Sulphur [S/Fe] from GSP-Spec MatisseGauguin using epoc
+  sfe_gspspec_upper                        'dex'        84th percentile of the abundance of Sulphur [S/Fe] from GSP-Spec MatisseGauguin using epoc
+  sfe_gspspec_nlines                                    Number of lines used for [S/Fe] abundance estimation from epoch RVS spectra
+  sfe_gspspec_linescatter                  'dex'        Uncertainty estimation of [S/Fe] abundance determined from epoch RVS spectra using N lines
+  sfe_gspspec_ulim                         'dex'        Minimum value of [S/Fe] that can be measured.
+  zrfe_gspspec                             'dex'        Abundance of Zirconium [Zr/Fe] from GSP-Spec MatisseGauguin using epoch RVS spectra and Mo
+  zrfe_gspspec_lower                       'dex'        16th percentile of the abundance of Zirconium [Zr/Fe] from GSP-Spec MatisseGauguin using e
+  zrfe_gspspec_upper                       'dex'        84th percentile of the abundance of Zirconium [Zr/Fe] from GSP-Spec MatisseGauguin using e
+  zrfe_gspspec_nlines                                   Number of lines used for [Zr/Fe] abundance estimation from epoch RVS spectra
+  zrfe_gspspec_linescatter                 'dex'        Uncertainty estimation of [Zr/Fe] abundance determined from epoch RVS spectra using N line
+  zrfe_gspspec_ulim                        'dex'        Minimum value of [Zr/Fe] that can be measured.
+  nfe_gspspec                              'dex'        Abundance of Nitrogen [N/Fe] from GSP-Spec MatisseGauguin using epoch RVS spectra and Mont
+  nfe_gspspec_lower                        'dex'        16th percentile of the abundance of Nitrogen [N/Fe] from GSP-Spec MatisseGauguin using epo
+  nfe_gspspec_upper                        'dex'        84th percentile of the abundance of Nitrogen [N/Fe] from GSP-Spec MatisseGauguin using epo
+  nfe_gspspec_nlines                                    Number of lines used for [N/Fe] abundance estimation from epoch RVS spectra
+  nfe_gspspec_linescatter                  'dex'        Uncertainty estimation of [N/Fe] abundance determined from epoch RVS spectra using N lines
+  nfe_gspspec_ulim                         'dex'        Minimum value of [N/Fe] that can be measured.
+  crfe_gspspec                             'dex'        Abundance of Chromium [Cr/Fe] from GSP-Spec MatisseGauguin using epoch RVS spectra and Mon
+  crfe_gspspec_lower                       'dex'        16th percentile of the abundance of Chromium [Cr/Fe] from GSP-Spec MatisseGauguin using ep
+  crfe_gspspec_upper                       'dex'        84th percentile of the abundance of Chromium [Cr/Fe] from GSP-Spec MatisseGauguin using ep
+  crfe_gspspec_nlines                                   Number of lines used for [Cr/Fe] abundance estimation from epoch RVS spectra
+  crfe_gspspec_linescatter                 'dex'        Uncertainty estimation of [Cr/Fe] abundance determined from epoch RVS spectra using N line
+  crfe_gspspec_ulim                        'dex'        Minimum value of [Cr/Fe] that can be measured.
+  cefe_gspspec                             'dex'        Abundance of Cerium [Ce/Fe] from GSP-Spec MatisseGauguin using epoch RVS spectra and Monte
+  cefe_gspspec_lower                       'dex'        16th percentile of the abundance of Cerium [Ce/Fe] from GSP-Spec MatisseGauguin using epoc
+  cefe_gspspec_upper                       'dex'        84th percentile of the abundance of Cerium [Ce/Fe] from GSP-Spec MatisseGauguin using epoc
+  cefe_gspspec_nlines                                   Number of lines used for [Ce/Fe] abundance estimation from epoch RVS spectra
+  cefe_gspspec_linescatter                 'dex'        Uncertainty estimation of [Ce/Fe] abundance determined from epoch RVS spectra using N line
+  cefe_gspspec_ulim                        'dex'        Minimum value of [Ce/Fe] that can be measured.
+  nife_gspspec                             'dex'        Abundance of Nickel [Ni/Fe] from GSP-Spec MatisseGauguin using epoch RVS spectra and Monte
+  nife_gspspec_lower                       'dex'        16th percentile of the abundance of Nickel [Ni/Fe] from GSP-Spec MatisseGauguin using epoc
+  nife_gspspec_upper                       'dex'        84th percentile of the abundance of Nickel [Ni/Fe] from GSP-Spec MatisseGauguin using epoc
+  nife_gspspec_nlines                                   Number of lines used for [Ni/Fe] abundance estimation from epoch RVS spectra
+  nife_gspspec_linescatter                 'dex'        Uncertainty estimation of [Ni/Fe] abundance using N lines of the element using epoch RVS s
+  nife_gspspec_ulim                        'dex'        Minimum value of [Ni/Fe] that can be measured.
+  alfe_gspspec                             'dex'        Abundance of Aluminum [Al/Fe] from GSP-Spec MatisseGauguin using epoch RVS spectra and Mon
+  alfe_gspspec_lower                       'dex'        16th percentile of the abundance of Aluminum [Al/Fe] from GSP-Spec MatisseGauguin using ep
+  alfe_gspspec_upper                       'dex'        84th percentile of the abundance of Aluminum [Al/Fe] from GSP-Spec MatisseGauguin using ep
+  alfe_gspspec_nlines                                   Number of lines used for [Al/Fe] abundance estimation from epoch RVS spectra
+  alfe_gspspec_linescatter                 'dex'        Uncertainty estimation of [Al/Fe] abundance using N lines of the element using epoch RVS s
+  alfe_gspspec_ulim                        'dex'        Minimum value of [Al/Fe] that can be measured.
+  clfe_gspspec                             'dex'        Abundance of Chlorine [Cl/Fe] from GSP-Spec MatisseGauguin using epoch RVS spectra and Mon
+  clfe_gspspec_lower                       'dex'        16th percentile of the abundance of Chlorine [Cl/Fe] from GSP-Spec MatisseGauguin using ep
+  clfe_gspspec_upper                       'dex'        84th percentile of the abundance of Chlorine [Cl/Fe] from GSP-Spec MatisseGauguin using ep
+  clfe_gspspec_nlines                                   Number of lines used for [Cl/Fe] abundance estimation from epoch RVS spectra
+  clfe_gspspec_linescatter                 'dex'        Uncertainty estimation of [Cl/Fe] abundance using N lines of the element using epoch RVS s
+  clfe_gspspec_ulim                        'dex'        Minimum value of [Cl/Fe] that can be measured.
+  hffe_gspspec                             'dex'        Abundance of Hafnium [Hf/Fe] from GSP-Spec MatisseGauguin using epoch RVS spectra and Mont
+  hffe_gspspec_lower                       'dex'        16th percentile of the abundance of Hafnium [Hf/Fe] from GSP-Spec MatisseGauguin using epo
+  hffe_gspspec_upper                       'dex'        84th percentile of the abundance of Hafnium [Hf/Fe] from GSP-Spec MatisseGauguin using epo
+  hffe_gspspec_nlines                                   Number of lines used for [Hf/Fe] abundance estimation from epoch RVS spectra
+  hffe_gspspec_linescatter                 'dex'        Uncertainty estimation of [Hf/Fe] abundance using N lines of the element using epoch RVS s
+  hffe_gspspec_ulim                        'dex'        Minimum value of [Hf/Fe] that can be measured.
+  kfe_gspspec                              'dex'        Abundance of Potassium [K/Fe] from GSP-Spec MatisseGauguin using epoch RVS spectra and Mon
+  kfe_gspspec_lower                        'dex'        16th percentile of the abundance of Potassium [K/Fe] from GSP-Spec MatisseGauguin using ep
+  kfe_gspspec_upper                        'dex'        84th percentile of the abundance of Potassium [K/Fe] from GSP-Spec MatisseGauguin using ep
+  kfe_gspspec_nlines                                    Number of lines used for [K/Fe] abundance estimation from epoch RVS spectra
+  kfe_gspspec_linescatter                  'dex'        Uncertainty estimation of [K/Fe] abundance using N lines of the element using epoch RVS sp
+  kfe_gspspec_ulim                         'dex'        Minimum value of [K/Fe] that can be measured.
+  nafe_gspspec                             'dex'        Abundance of Sodium [Na/Fe] from GSP-Spec MatisseGauguin using epoch RVS spectra and Monte
+  nafe_gspspec_lower                       'dex'        16th percentile of the abundance of Sodium [Na/Fe] from GSP-Spec MatisseGauguin using epoc
+  nafe_gspspec_upper                       'dex'        84th percentile of the abundance of Sodium [Na/Fe] from GSP-Spec MatisseGauguin using epoc
+  nafe_gspspec_nlines                                   Number of lines used for [Na/Fe] abundance estimation from epoch RVS spectra
+  nafe_gspspec_linescatter                 'dex'        Uncertainty estimation of [Na/Fe] abundance using N lines of the element using epoch RVS s
+  nafe_gspspec_ulim                        'dex'        Minimum value of [Na/Fe] that can be measured.
+  pfe_gspspec                              'dex'        Abundance of Phosphorus [P/Fe] from GSP-Spec MatisseGauguin using epoch RVS spectra and Mo
+  pfe_gspspec_lower                        'dex'        16th percentile of the abundance of Phosphorus [P/Fe] from GSP-Spec MatisseGauguin using e
+  pfe_gspspec_upper                        'dex'        84th percentile of the abundance of Phosphorus [P/Fe] from GSP-Spec MatisseGauguin using e
+  pfe_gspspec_nlines                                    Number of lines used for [P/Fe] abundance estimation from epoch RVS spectra
+  pfe_gspspec_linescatter                  'dex'        Uncertainty estimation of [P/Fe] abundance using N lines of the element using epoch RVS sp
+  pfe_gspspec_ulim                         'dex'        Minimum value of [P/Fe] that can be measured.
+  smfe_gspspec                             'dex'        Abundance of Samarium [Sm/Fe] from GSP-Spec MatisseGauguin using epoch RVS spectra and Mon
+  smfe_gspspec_lower                       'dex'        16th percentile of the abundance of Samarium [Sm/Fe] from GSP-Spec MatisseGauguin using ep
+  smfe_gspspec_upper                       'dex'        84th percentile of the abundance of Samarium [Sm/Fe] from GSP-Spec MatisseGauguin using ep
+  smfe_gspspec_nlines                                   Number of lines used for [Sm/Fe] abundance estimation from epoch RVS spectra
+  smfe_gspspec_linescatter                 'dex'        Uncertainty estimation of [Sm/Fe] abundance using N lines of the element using epoch RVS s
+  smfe_gspspec_ulim                        'dex'        Minimum value of [Sm/Fe] that can be measured.
+  srfe_gspspec                             'dex'        Abundance of Strontium [Sr/Fe] from GSP-Spec MatisseGauguin using epoch RVS spectra and Mo
+  srfe_gspspec_lower                       'dex'        16th percentile of the abundance of Strontium [Sr/Fe] from GSP-Spec MatisseGauguin using e
+  srfe_gspspec_upper                       'dex'        84th percentile of the abundance of Strontium [Sr/Fe] from GSP-Spec MatisseGauguin using e
+  srfe_gspspec_nlines                                   Number of lines used for [Sr/Fe] abundance estimation from epoch RVS spectra
+  srfe_gspspec_linescatter                 'dex'        Uncertainty estimation of [Sr/Fe] abundance using N lines of the element using epoch RVS s
+  srfe_gspspec_ulim                        'dex'        Minimum value of [Sr/Fe] that can be measured.
+  flags_gspspec                                         Catalogue flags for the GSP-Spec MatisseGauguin analysis of epoch RVS spectra
+  logchisq_gspspec                                      Logarithm of the goodness-of-fit for the GSP-Spec MatisseGauguin epoch parameters
+
+## gaiadr4.ap_xp_epoch
+  solution_id                                           Solution Identifier
+  source_id                                             Unique source identifier
+  transit_id                                            Transit Identifier
+  observation_time                         d            Barycentric light-travel time corrected timestamp for each observation
+  teff_espucd                              K            Effective temperature estimated from the epoch RP spectrum
+  teff_espucd_uncertainty                  K            Effective temperature uncertainty for the corresponding epoch RP spectrum
+  ew_espucd_halpha                         nm           Halpha pseudo-equivalent width estimated from epoch RP spectrum
+  ew_espucd_halpha_uncertainty             nm           Halpha pseudo-equivalent width uncertainty estimated from epoch RP spectrum
+  flags_espucd                                          Flag describing the quality of the epoch RP spectra
+
+## gaiadr4.gaia_source
+  solution_id                                           Solution Identifier
+  designation                                           Unique source designation (unique across all Data Releases)
+  source_id                                             Unique source identifier (unique within a particular Data Release)
+  winning_source_id_astro                               Identifier of the source that provided the astrometry
+  winning_source_id_phot                                Identifier of the source that provided the G-band photometry
+  random_index                                          Random index for use when selecting subsets
+  astrometry_origin                                     Flag indicating which module provided the astrometry for this source
+  unreliable_astrometry                                 Unreliable AGIS astrometry
+  unreliable_g_photometry                               Unreliable G-band mean flux
+  ref_epoch                                yr           Reference epoch
+  ra                                       deg          Right ascension
+  ra_error                                 mas          Standard error of right ascension
+  dec                                      deg          Declination
+  dec_error                                mas          Standard error of declination
+  parallax                                 mas          Parallax
+  parallax_error                           mas          Standard error of parallax
+  parallax_over_error                                   Parallax divided by its standard error
+  pm                                       mas.yr**-1   Total proper motion
+  pmra                                     mas.yr**-1   Proper motion in right ascension direction
+  pmra_error                               mas.yr**-1   Standard error of proper motion in right ascension direction
+  pmdec                                    mas.yr**-1   Proper motion in declination direction
+  pmdec_error                              mas.yr**-1   Standard error of proper motion in declination direction
+  pseudocolour                             um**-1       Astrometrically estimated pseudocolour of the source
+  pseudocolour_error                       um**-1       Standard error of the pseudocolour of the source
+  astrometric_params                                    Bitwise code describing which astrometric parameters are provided
+  tentative_parallax_bias                  mas          Parallax bias correction
+  blended                                               Source update flag indicating use of blended transits
+  ra_dec_corr                                           Correlation between right ascension and declination
+  ra_parallax_corr                                      Correlation between right ascension and parallax
+  ra_pmra_corr                                          Correlation between RA and proper motion in RA
+  ra_pmdec_corr                                         Correlation between right ascension and proper motion in declination
+  dec_parallax_corr                                     Correlation between declination and parallax
+  dec_pmra_corr                                         Correlation between declination and proper motion in right ascension
+  dec_pmdec_corr                                        Correlation between declination and proper motion in declination
+  parallax_pmra_corr                                    Correlation between parallax and proper motion in right ascension
+  parallax_pmdec_corr                                   Correlation between parallax and proper motion in declination
+  pmra_pmdec_corr                                       Correlation between proper motion in RA and proper motion in Dec
+  ra_pseudocolour_corr                                  Correlation between right ascension and pseudocolour
+  dec_pseudocolour_corr                                 Correlation between declination and pseudocolour
+  parallax_pseudocolour_corr                            Correlation between parallax and pseudocolour
+  pmra_pseudocolour_corr                                Correlation between proper motion in right asension and pseudocolour
+  pmdec_pseudocolour_corr                               Correlation between proper motion in declination and pseudocolour
+  astrometric_n_obs_al                                  Total number of observations in the along-scan (AL) direction
+  astrometric_n_obs_ac                                  Total number of observations in the across-scan (AC) direction
+  astrometric_n_good_obs_al                             Number of good observations in the along-scan (AL) direction
+  astrometric_gof_al                                    Goodness of fit statistic of model wrt along-scan observations
+  astrometric_chi2_al                                   AL chi-square value
+  astrometric_excess_noise                 mas          Rescaled Excess noise of the source
+  astrometric_primary_flag                              Primary or secondary
+  rv_used_in_astrometry                    km.s**-1     Assumed radial velocity used in the astrometric solution
+  nu_eff_used_in_astrometry                um**-1       Effective wavenumber of the source used in the astrometric solution
+  astrometric_matched_transits                          Matched FOV transits used in the AGIS solution
+  visibility_periods_used                               Number of visibility periods used in Astrometric solution
+  astrometric_sigma5d_max                  mas          The longest semi-major axis of the 5-d error ellipsoid
+  ipd_gof_harmonic_amplitude                            Amplitude of the IPD GoF versus position angle of scan
+  ipd_gof_harmonic_phase                   deg          Phase of the IPD GoF versus position angle of scan
+  ipd_frac_multi_peak                                   Percent of successful-IPD windows with more than one peak
+  ipd_frac_odd_win                                      Percent of transits with truncated windows or multiple gate
+  ipd_frac_high_gof                                     Percent of successful-IPD windows with only one peak but high GoF
+  ruwe                                                  Renormalised unit weight error
+  g_photometry_origin                                   Flag indicating which module provided the G photometry
+  phot_g_n_obs                                          Number of observations contributing to G photometry
+  phot_g_mean_flux                         'electron'.s**-1 G-band mean flux
+  phot_g_mean_flux_error                   'electron'.s**-1 Error on G-band mean flux
+  phot_g_mean_flux_over_error                           G-band mean flux divided by its error
+  phot_g_mean_mag                          mag          G-band mean magnitude
+  colour_origin                                         Flag indicating which module provided the XP photometry
+  phot_bp_n_obs                                         Number of observations contributing to BP photometry
+  phot_bp_mean_flux                        'electron'.s**-1 Integrated BP mean flux
+  phot_bp_mean_flux_error                  'electron'.s**-1 Error on the integrated BP mean flux
+  phot_bp_mean_flux_over_error                          Integrated BP mean flux divided by its error
+  phot_bp_mean_mag                         mag          Integrated BP mean magnitude
+  phot_rp_n_obs                                         Number of observations contributing to RP photometry
+  phot_rp_mean_flux                        'electron'.s**-1 Integrated RP mean flux
+  phot_rp_mean_flux_error                  'electron'.s**-1 Error on the integrated RP mean flux
+  phot_rp_mean_flux_over_error                          Integrated RP mean flux divided by its error
+  phot_rp_mean_mag                         mag          Integrated RP mean magnitude
+  phot_proc_flag                                        Source-level processing information for photometry
+  bp_rp                                    mag          BP - RP colour
+  radial_velocity_origin                                Flag indicating which module provided the radial velocity
+  radial_velocity                          km.s**-1     Radial velocity
+  radial_velocity_error                    km.s**-1     Radial velocity error
+  rv_nb_transits                                        Number of transits used to compute the radial velocity
+  rv_expected_sig_to_noise                              Expected signal to noise in the spectrum used for radial velocity
+  rv_renormalised_gof                                   Radial velocity renormalised goodness of fit
+  rv_invalid_reason                                     The reason why the radial velocity is set as invalid
+  rv_single_outlier_probability                         Probability for radial velocity to be an outlier
+  has_systemic_rv                                       Indicates whether the source has a systemic radial velocity
+  vbroad_origin                                         Flag indicating which module provided the vbroad for this source
+  vbroad                                   km.s**-1     Spectral line broadening parameter
+  vbroad_error                             km.s**-1     Uncertainty on the spectral line broadening
+  vbroad_nb_transits                                    Number of transits used to compute vbroad
+  vbroad_invalid_reason                                 The reason why vbroad is set as invalid
+  grvs_mag                                 mag          Integrated Grvs magnitude
+  grvs_mag_error                           mag          Grvs magnitude uncertainty
+  grvs_mag_nb_transits                                  Number of transits used to compute Grvs
+  grvs_mag_invalid_reason                               The reason why Grvs magnitude is set as invalid
+  rvs_spec_sig_to_noise                                 Signal to noise ratio in the mean RVS spectrum
+  rv_assumed_sb2                                        the star is assumed to be an SB2
+  fraction_double_lined                                 Ratio of occurrences of multiple components in radial velocity
+  fraction_emission_lines                               ratio of occurrences of emission lines
+  external_apparent_grvs                   mag          Apparent Grvs obtained from non-RVS data
+  external_apparent_grvs_origin                         Origin of external apparent Grvs
+  phot_variable_flag                                    Photometric variability flag
+  phot_variable_score                                   Photometric variability score between 0 and 1
+  phot_variable_best_class                              Photometric best variability class
+  classprob_dsc_combmod_quasar                          Probability from DSC-Combmod of being a quasar
+  classprob_dsc_combmod_galaxy                          Probability from DSC-Combmod of being a galaxy
+  classprob_dsc_combmod_star                            Probability from DSC-Combmod of being a single star
+  distance_gspphot                         pc           Distance from GSP-Phot Aeneas best library using BP/RP spectra
+  ap_origin                                             Origin of effective temperature, surface gravity, and metallicity
+  teff                                     K            Stellar effective temperature
+  logg                                     log(cm.s**-2) Stellar surface gravity
+  mh                                       'dex'        Stellar metallicity
+  extinction_origin                                     Origin of extinction in G band and reddening
+  ag                                       mag          Extinction in G band
+  ebpminrp                                 mag          Reddening in BP minus RP colour
+  l                                        deg          Galactic longitude
+  b                                        deg          Galactic latitude
+  ecl_lon                                  deg          Ecliptic longitude
+  ecl_lat                                  deg          Ecliptic latitude
+  healpix_id                                            Level 12 HEALPix identification string
+  healpix29                                             Level 29 HEALPix index for HATS
+
+## gaiadr4.nss_acceleration_astro
+  solution_id                                           Solution Identifier
+  source_id                                             Source Identifier
+  solution_type                                         NSS model adopted
+  correlations                                          Vector form of the upper triangle of the correlation matrix
+  obj_func_value                                        Value of the objective function at the solution
+  gof                                                   Goodness of fit in the Hipparcos sense
+  significance                                          The significance of the solution (i.e. how worth keeping a model is)
+  efficiency                                            Significance of the solution (i.e. how worth keeping a model is)
+  flags                                                 Quality flag for the achieved NSS solution
+  rv_used                                               Availability and use of radial velocity
+  astrometric_jitter                       mas          Uncorrelated astrometric jitter term
+  rv_used_in_astrometry                    km.s**-1     Assumed radial velocity of the source used in the astrometric solution
+  astrometric_n_obs_al                                  Total astrometric CCD observations in AL considered
+  astrometric_n_good_obs_al                             Total astrometric CCD observations in AL actually used
+  ra                                       deg          Right ascension
+  ra_error                                 mas          Standard error of right ascension
+  dec                                      deg          Declination
+  dec_error                                mas          Standard error of declination
+  parallax                                 mas          Parallax
+  parallax_error                           mas          Standard error of parallax
+  pmra                                     mas.yr**-1   Proper motion in right ascension direction
+  pmra_error                               mas.yr**-1   Standard error of proper motion in right ascension direction
+  pmdec                                    mas.yr**-1   Proper motion in declination direction
+  pmdec_error                              mas.yr**-1   Standard error of proper motion in declination direction
+  pseudocolour                             um**-1       Astrometrically determined pseudo-colour of the source
+  pseudocolour_error                       um**-1       Standard error of the pseudo-colour of the source
+  acceleration_ra                          mas.yr**-2   Acceleration in RA
+  acceleration_ra_error                    mas.yr**-2   Standard error of Acceleration in RA
+  acceleration_dec                         mas.yr**-2   Acceleration in DEC
+  acceleration_dec_error                   mas.yr**-2   Standard error of Acceleration in DEC
+  derivative_acceleration_ra               mas.yr**-3   Time derivative of the accel. in RA
+  derivative_acceleration_ra_error         mas.yr**-3   Standard error of Time derivative of the acceleration in RA
+  derivative_acceleration_dec              mas.yr**-3   Time derivative of the accel. in DEC
+  derivative_acceleration_dec_error        mas.yr**-3   Standard error of Time derivative of the acceleration in DEC
+  ref_flux_g                               k'electron'.s**-1 Reference flux in the G band
+  flux_factor_cms_vim                                   Fcms / <Fg> flux factor
+  flux_factor_cms_vim_error                             Standard error of reference flux factor
+  d_ra_var_bary                            mas          Offset in RA of the variable star with respect to the barycentre
+  d_ra_var_bary_error                      mas          Standard error of Offset in RA of the variable star with respect to the barycentre
+  d_dec_var_bary                           mas          Offset in DEC of the variable star with respect to the barycentre
+  d_dec_var_bary_error                     mas          Standard error of Offset in DEC of the variable star with respect to the barycentre
+  pm_ra_var_bary                           mas.yr**-1   Proper motion of the variable star in RA with respect to the barycentre
+  pm_ra_var_bary_error                     mas.yr**-1   Standard error of Proper motion of the variable star in RA with respect to the barycentre
+  pm_dec_var_bary                          mas.yr**-1   Proper motion of the variable star in DEC with respect to the barycentre
+  pm_dec_var_bary_error                    mas.yr**-1   Standard error of Proper motion of the variable star in DEC with respect to the barycentre
+  derivative_acceleration_ra_var           mas.yr**-3   Time derivative of the acceleration of the variable star in RA
+  derivative_acceleration_ra_var_error     mas.yr**-3   Standard error of Time derivative of the acceleration of the variable star in RA
+  derivative_acceleration_dec_var          mas.yr**-3   Time derivative of the acceleration of the variable star in DEC
+  derivative_acceleration_dec_var_error    mas.yr**-3   Standard error of Time derivative of the acceleration of the variable star in DEC
+  acceleration_rho                                      Coefficient relating, at catalogue epoch, the radius vector to the acceleration
+  acceleration_rho_error                                Standard error of the coefficient relating, at catalogue epoch, the radius vector to the a
+  ruwe                                                  Renormalised unit weight error
+  astrometric_chi2_al                                   AL chi-square value
+  astrometric_excess_noise                 mas          Rescaled Excess noise of the source
+  matched_observations_used                             Matched FOV transits used in the AGIS solution
+  visibility_periods_available                          Number of visibility periods available
+  visibility_periods_used                               Number of visibility periods used
+  astrometric_sigma5d_max                               The longest semi-major axis of the 5-d error ellipsoid
+  blended                                               Source update flag indicating use of blended transits
+  nu_eff_used_in_astrometry                um**-1       Effective wavenumber of the source used in the astrometric solution
+  tuwe                                                  Transit unit-weight error
+  tuwe_uncertainty_rescaled                             Have the transit-binned uncertainties been multiplied by the TUWE?
+
+## gaiadr4.nss_acceleration_astro_supp
+  solution_id                                           Solution Identifier
+  source_id                                             Source Identifier
+  solution_type                                         NSS model adopted
+  correlations                                          Vector form of the upper triangle of the correlation matrix
+  obj_func_value                                        Value of the objective function at the solution
+  gof                                                   Goodness of fit in the Hipparcos sense
+  significance                                          The significance of the solution (i.e. how worth keeping a model is)
+  efficiency                                            Significance of the solution (i.e. how worth keeping a model is)
+  flags                                                 Quality flag for the achieved NSS solution
+  rv_used                                               Availability and use of radial velocity
+  astrometric_jitter                       mas          Uncorrelated astrometric jitter term
+  rv_used_in_astrometry                    km.s**-1     Assumed radial velocity of the source used in the astrometric solution
+  astrometric_n_obs_al                                  Total astrometric CCD observations in AL considered
+  astrometric_n_good_obs_al                             Total astrometric CCD observations in AL actually used
+  ra                                       deg          Right ascension
+  ra_error                                 mas          Standard error of right ascension
+  dec                                      deg          Declination
+  dec_error                                mas          Standard error of declination
+  parallax                                 mas          Parallax
+  parallax_error                           mas          Standard error of parallax
+  pmra                                     mas.yr**-1   Proper motion in right ascension direction
+  pmra_error                               mas.yr**-1   Standard error of proper motion in right ascension direction
+  pmdec                                    mas.yr**-1   Proper motion in declination direction
+  pmdec_error                              mas.yr**-1   Standard error of proper motion in declination direction
+  pseudocolour                             um**-1       Astrometrically determined pseudo-colour of the source
+  pseudocolour_error                       um**-1       Standard error of the pseudo-colour of the source
+  acceleration_ra                          mas.yr**-2   Acceleration in RA
+  acceleration_ra_error                    mas.yr**-2   Standard error of Acceleration in RA
+  acceleration_dec                         mas.yr**-2   Acceleration in DEC
+  acceleration_dec_error                   mas.yr**-2   Standard error of Acceleration in DEC
+  derivative_acceleration_ra               mas.yr**-3   Time derivative of the accel. in RA
+  derivative_acceleration_ra_error         mas.yr**-3   Standard error of Time derivative of the acceleration in RA
+  derivative_acceleration_dec              mas.yr**-3   Time derivative of the accel. in DEC
+  derivative_acceleration_dec_error        mas.yr**-3   Standard error of Time derivative of the acceleration in DEC
+  ref_flux_g                               k'electron'.s**-1 Reference flux in the G band
+  flux_factor_cms_vim                                   Fcms / <Fg> flux factor
+  flux_factor_cms_vim_error                             Standard error of reference flux factor
+  d_ra_var_bary                            mas          Offset in RA of the variable star with respect to the barycentre
+  d_ra_var_bary_error                      mas          Standard error of Offset in RA of the variable star with respect to the barycentre
+  d_dec_var_bary                           mas          Offset in DEC of the variable star with respect to the barycentre
+  d_dec_var_bary_error                     mas          Standard error of Offset in DEC of the variable star with respect to the barycentre
+  pm_ra_var_bary                           mas.yr**-1   Proper motion of the variable star in RA with respect to the barycentre
+  pm_ra_var_bary_error                     mas.yr**-1   Standard error of Proper motion of the variable star in RA with respect to the barycentre
+  pm_dec_var_bary                          mas.yr**-1   Proper motion of the variable star in DEC with respect to the barycentre
+  pm_dec_var_bary_error                    mas.yr**-1   Standard error of Proper motion of the variable star in DEC with respect to the barycentre
+  derivative_acceleration_ra_var           mas.yr**-3   Time derivative of the acceleration of the variable star in RA
+  derivative_acceleration_ra_var_error     mas.yr**-3   Standard error of Time derivative of the acceleration of the variable star in RA
+  derivative_acceleration_dec_var          mas.yr**-3   Time derivative of the acceleration of the variable star in DEC
+  derivative_acceleration_dec_var_error    mas.yr**-3   Standard error of Time derivative of the acceleration of the variable star in DEC
+  acceleration_rho                                      Coefficient relating, at catalogue epoch, the radius vector to the acceleration
+  acceleration_rho_error                                Standard error of the coefficient relating, at catalogue epoch, the radius vector to the a
+  ruwe                                                  Renormalised unit weight error
+  astrometric_chi2_al                                   AL chi-square value
+  astrometric_excess_noise                 mas          Rescaled Excess noise of the source
+  matched_observations_used                             Matched FOV transits used in the AGIS solution
+  visibility_periods_available                          Number of visibility periods available
+  visibility_periods_used                               Number of visibility periods used
+  astrometric_sigma5d_max                               The longest semi-major axis of the 5-d error ellipsoid
+  blended                                               Source update flag indicating use of blended transits
+  nu_eff_used_in_astrometry                um**-1       Effective wavenumber of the source used in the astrometric solution
+  tuwe                                                  Transit unit-weight error
+  tuwe_uncertainty_rescaled                             Have the transit-binned uncertainties been multiplied by the TUWE?
+
+## gaiadr4.nss_masses
+  solution_id                                           Solution Identifier
+  source_id                                             Unique source identifier
+  m1                                       solMass      Primary mass
+  m1_lower                                 solMass      Lower confidence level (16th percentile) of the primary mass
+  m1_upper                                 solMass      Upper confidence level (84th percentile) of the primary mass
+  m2                                       solMass      Secondary mass
+  m2_lower                                 solMass      Lower confidence level (16th percentile) of the secondary mass
+  m2_upper                                 solMass      Upper confidence level (84th percentile) of the secondary mass
+  fluxratio                                             Flux ratio of the secondary to the primary in the G-band
+  fluxratio_lower                                       Lower value of the flux ratio
+  fluxratio_upper                                       Upper value of the flux ratio
+  combination_method                                    Combination of NSS solutions used
+  m1_ref                                                Reference for the primary mass
+  flag                                                  Flag
+  exoplanet_candidate_hrd_proba                         Exoplanet candidate mass range probability
+  lowmass_candidate_hrd_proba                           Brown dwarf candidate mass limit probability
+  correlations                                          correlations
+
+## gaiadr4.nss_masses_supp
+  solution_id                                           Solution Identifier
+  source_id                                             Unique source identifier
+  m1                                       solMass      Primary mass
+  m1_lower                                 solMass      Lower confidence level (16th percentile) of the primary mass
+  m1_upper                                 solMass      Upper confidence level (84th percentile) of the primary mass
+  m2                                       solMass      Secondary mass
+  m2_lower                                 solMass      Lower confidence level (16th percentile) of the secondary mass
+  m2_upper                                 solMass      Upper confidence level (84th percentile) of the secondary mass
+  fluxratio                                             Flux ratio of the secondary to the primary in the G-band
+  fluxratio_lower                                       Lower value of the flux ratio
+  fluxratio_upper                                       Upper value of the flux ratio
+  combination_method                                    Combination of NSS solutions used
+  m1_ref                                                Reference for the primary mass
+  flag                                                  Flag
+  exoplanet_candidate_hrd_proba                         Exoplanet candidate mass range probability
+  lowmass_candidate_hrd_proba                           Brown dwarf candidate mass limit probability
+  correlations                                          correlations
+
+## gaiadr4.nss_multiple_orbits
+  solution_id                                           Solution Identifier
+  source_id                                             Source Identifier
+  solution_type                                         NSS model adopted, see on-line documentation for details
+  subtype                                               NSS model sub-type. Bit index as text
+  bit_index                                             Boolean mask for the fields in the correlation matrix
+  correlations                                          Vector form of the upper triangle of the correlation matrix
+  obj_func_value                                        value of the objective function at the solution
+  gof                                                   goodness of fit in the Hipparcos sense
+  significance                                          The significance of the solution (i.e. how worth keeping a model is)
+  efficiency                                            Efficiency of the solution
+  bic                                                   Bayesian Information Criterion
+  flags                                                 Quality flag for the achieved NSS solution
+  rv_used                                               Availability and use of radial velocity
+  astrometric_jitter                       mas          Uncorrelated astrometric jitter term
+  astrometric_jitter_error                 mas          Astrometric jitter standard error
+  astrometric_n_obs_al                                  Total astrometric CCD observations in AL considered
+  astrometric_n_good_obs_al                             Total astrometric CCD observations in AL actually used
+  rv_n_obs_primary                                      Total number of radial velocities considered for the primary
+  rv_n_good_obs_primary                                 Total number of radial velocities actually used for the primary
+  rv_n_obs_secondary                                    Total number of radial velocities considered for the secondary in the case of SB2
+  rv_n_good_obs_secondary                               Total number of radial velocities actually used for the secondary in the case of SB2
+  ra                                       deg          Right ascension
+  ra_error                                 mas          Standard error of right ascension
+  dec                                      deg          Declination
+  dec_error                                mas          Standard error of declination
+  parallax                                 mas          Parallax
+  parallax_error                           mas          Standard error of parallax
+  pmra                                     mas.yr**-1   Proper motion in right ascension direction
+  pmra_error                               mas.yr**-1   Standard error of proper motion in right ascension direction
+  pmdec                                    mas.yr**-1   Proper motion in declination direction
+  pmdec_error                              mas.yr**-1   Standard error of proper motion in declination direction
+  a_thiele_innes                           mas          Thiele-Innes element A for the first orbit
+  a_thiele_innes_error                     mas          Standard error of Thiele-Innes element A for the first orbit
+  b_thiele_innes                           mas          Thiele-Innes element B for the first orbit
+  b_thiele_innes_error                     mas          Standard error of Thiele-Innes element B for the first orbit
+  f_thiele_innes                           mas          Thiele-Innes element F for the first orbit
+  f_thiele_innes_error                     mas          Standard error of Thiele-Innes element F for the first orbit
+  g_thiele_innes                           mas          Thiele-Innes element G for the first orbit
+  g_thiele_innes_error                     mas          Standard error of Thiele-Innes element G for the first orbit
+  period                                   d            Orbital period for the first orbit.
+  period_error                             d            Standard error of Orbital period for the first orbit.
+  t_periastron                             d            Epoch of periastron passage for the first orbit.
+  t_periastron_error                       d            Standard error of Epoch of periastron passage for the first orbit.
+  arg_periastron                           deg          Argument of periastron
+  arg_periastron_error                     deg          Standard error of Argument of periastron
+  eccentricity                                          Orbital eccentricity for the first orbit.
+  eccentricity_error                                    Standard error of Orbital eccentricity for the first orbit.
+  inclination                              deg          Orbital inclination for the first orbit
+  inclination_error                        deg          Standard error of Orbital inclination for the first orbit
+  semi_major_axis                          mas          Angular semi-major axis of the photocentre for the first orbit
+  semi_major_axis_error                    mas          Standard error of Angular semi-major axis of the photocentre for the first orbit
+  pos_ascending_node                       deg          Position angle of the ascending node for the first orbit
+  pos_ascending_node_error                 deg          Standard error of the ascending node for the first orbit
+  semi_amplitude_primary                   km.s**-1     The semiamplitude of the radial velocity curve for first component of the inner system
+  semi_amplitude_primary_error             km.s**-1     Standard error of the semiamplitude of the radial velocity curve for first component of th
+  semi_amplitude_secondary                 km.s**-1     The semiamplitude of the radial velocity curve for second component of the inner system
+  semi_amplitude_secondary_error           km.s**-1     Standard error of the semiamplitude of the radial velocity curve for second component of t
+  tuwe                                                  Transit unit-weight error
+  tuwe_uncertainty_rescaled                             Have the transit-binned uncertainties been multiplied by the TUWE?
+  a_thiele_innes2                          mas          Thiele-Innes element A for the second orbit.
+  a_thiele_innes2_error                    mas          Standard error of Thiele-Innes element A for the second orbit.
+  b_thiele_innes2                          mas          Thiele-Innes element B for the second orbit.
+  b_thiele_innes2_error                    mas          Standard error of Thiele-Innes element B for the second orbit.
+  f_thiele_innes2                          mas          Thiele-Innes element F for the second orbit.
+  f_thiele_innes2_error                    mas          Standard error of Thiele-Innes element F for the second orbit.
+  g_thiele_innes2                          mas          Thiele-Innes element G for the second orbit.
+  g_thiele_innes2_error                    mas          Standard error of Thiele-Innes element G for the second orbit.
+  period2                                  d            Orbital period for the second orbit.
+  period2_error                            d            Standard error of Orbital period for the second orbit.
+  t_periastron2                            d            Epoch of periastron passage for the second orbit.
+  t_periastron2_error                      d            Standard error of Epoch of periastron passage for the second orbit.
+  arg_periastron2                          km.s**-1     Argument of periastron of the outer system
+  arg_periastron2_error                    km.s**-1     Standard error of Argument of periastron of the outer system
+  eccentricity2                                         Orbital eccentricity for the second orbit.
+  eccentricity2_error                                   Standard error of Orbital eccentricity for the first orbit.
+  inclination2                             deg          Orbital inclination for the second orbit
+  inclination2_error                       deg          Standard error of Orbital inclination or the second orbit
+  semi_major_axis2                         mas          Angular semi-major axis of the photocentre for the second orbit
+  semi_major_axis2_error                   mas          Standard error of Angular semi-major axis of the photocentre for the second orbit
+  pos_ascending_node2                      deg          Position angle of the ascending node for the second orbit
+  pos_ascending_node2_error                deg          Standard error of the ascending node for the second orbit
+  semi_amplitude_primary2                  km.s**-1     The semiamplitude of the radial velocity curve of the outer system
+  semi_amplitude_primary2_error            km.s**-1     Standard error of the radial velocity curve of the outer system
+  acceleration_ra                          mas.yr**-2   Acceleration in RA
+  acceleration_ra_error                    mas.yr**-2   Standard error of Acceleration in RA
+  acceleration_dec                         mas.yr**-2   Acceleration in DEC
+  acceleration_dec_error                   mas.yr**-2   Standard error of Acceleration in DEC
+  derivative_acceleration_ra               mas.yr**-3   Time derivative of the accel. in RA
+  derivative_acceleration_ra_error         mas.yr**-3   Standard error of Time derivative of the acceleration in RA
+  derivative_acceleration_dec              mas.yr**-3   Time derivative of the accel. in DEC
+  derivative_acceleration_dec_error        mas.yr**-3   Standard error of Time derivative of the acceleration in DEC
+  center_of_mass_velocity                  km.s**-1     The velocity of the centre of mass
+  center_of_mass_velocity_error            km.s**-1     Standard error of the velocity of the centre of mass
+  first_derivative_velocity                km.s**-1.d**-1 First order derivative of the velocity
+  first_derivative_velocity_error          km.s**-1.d**-1 Standard error of First order derivative of the velocity
+  second_derivative_velocity               km.s**-1.d**-2 Second order derivative of the velocity
+  second_derivative_velocity_error         km.s**-1.d**-2 Standard error of Second order derivative of the velocity
+  third_derivative_velocity                km.s**-1.d**-3 Third order derivative of the velocity
+  third_derivative_velocity_error          km.s**-1.d**-3 Standard error of Third order derivative of the velocity
+  fourth_derivative_velocity               km.s**-1.d**-4 Fourth order derivative of the velocity
+  fourth_derivative_velocity_error         km.s**-1.d**-4 Standard error of Fourth order derivative of the velocity
+  velocity_scan_angle_sine1                km.s**-1     Fitted sine value of the radial velocity scan angle model
+  velocity_scan_angle_sine1_error          km.s**-1     Standard error of fitted sine value of the RV scan angle model
+  velocity_scan_angle_cosine1              km.s**-1     Fitted cosine value of the radial velocity scan angle model
+  velocity_scan_angle_cosine1_error        km.s**-1     Standard error of fitted cosine value of the RV scan angle model
+  velocity_scan_angle_sine2                km.s**-1     Fitted sine value of the radial velocity double scan angle model
+  velocity_scan_angle_sine2_error          km.s**-1     Standard error of fitted sine value of the RV double scan angle model
+  velocity_scan_angle_cosine2              km.s**-1     Fitted cosine value of the radial velocity double scan angle model
+  velocity_scan_angle_cosine2_error        km.s**-1     Standard error of fitted cosine value of the RV double scan angle model
+  degree_of_trend                                       the degree of the trend
+  largest_gap_in_phase                                  the width of the largest gap in the phase
+  conf_spectro_period                                   the confidence of the spectro period
+  f_statistics                                          An F-statistic between the solution chi-square and the variance of Vrads
+  mass_function                            solMass      The mass function of the SB1 solution
+  sb2_orth_corr_coeff                                   The orthogonal correlation coefficient V2 vs V1
+  n_sucessive_empty_bins                                Split Vrads into bins and count the number of empty bins
+  n_edge_observations                                   The number of observations at the edge
+  n_significant_periods                                 The number of significant peaks in the peridogram
+  highest_peaks_ratio                                   The ratio of two highest significant peaks in the peridogram
+  bootstrap_probability                                 Probability of the first period being robust to a bootstrap procedure
+  bootstrap_probability2                                Probability of the second period being robust to a bootstrap procedure
+
+## gaiadr4.nss_multiple_orbits_supp
+  solution_id                                           Solution Identifier
+  source_id                                             Source Identifier
+  solution_type                                         NSS model adopted, see on-line documentation for details
+  subtype                                               NSS model sub-type. Bit index as text
+  bit_index                                             Boolean mask for the fields in the correlation matrix
+  correlations                                          Vector form of the upper triangle of the correlation matrix
+  obj_func_value                                        value of the objective function at the solution
+  gof                                                   goodness of fit in the Hipparcos sense
+  significance                                          The significance of the solution (i.e. how worth keeping a model is)
+  efficiency                                            Efficiency of the solution
+  bic                                                   Bayesian Information Criterion
+  flags                                                 Quality flag for the achieved NSS solution
+  rv_used                                               Availability and use of radial velocity
+  astrometric_jitter                       mas          Uncorrelated astrometric jitter term
+  astrometric_jitter_error                 mas          Astrometric jitter standard error
+  astrometric_n_obs_al                                  Total astrometric CCD observations in AL considered
+  astrometric_n_good_obs_al                             Total astrometric CCD observations in AL actually used
+  rv_n_obs_primary                                      Total number of radial velocities considered for the primary
+  rv_n_good_obs_primary                                 Total number of radial velocities actually used for the primary
+  rv_n_obs_secondary                                    Total number of radial velocities considered for the secondary in the case of SB2
+  rv_n_good_obs_secondary                               Total number of radial velocities actually used for the secondary in the case of SB2
+  ra                                       deg          Right ascension
+  ra_error                                 mas          Standard error of right ascension
+  dec                                      deg          Declination
+  dec_error                                mas          Standard error of declination
+  parallax                                 mas          Parallax
+  parallax_error                           mas          Standard error of parallax
+  pmra                                     mas.yr**-1   Proper motion in right ascension direction
+  pmra_error                               mas.yr**-1   Standard error of proper motion in right ascension direction
+  pmdec                                    mas.yr**-1   Proper motion in declination direction
+  pmdec_error                              mas.yr**-1   Standard error of proper motion in declination direction
+  a_thiele_innes                           mas          Thiele-Innes element A for the first orbit
+  a_thiele_innes_error                     mas          Standard error of Thiele-Innes element A for the first orbit
+  b_thiele_innes                           mas          Thiele-Innes element B for the first orbit
+  b_thiele_innes_error                     mas          Standard error of Thiele-Innes element B for the first orbit
+  f_thiele_innes                           mas          Thiele-Innes element F for the first orbit
+  f_thiele_innes_error                     mas          Standard error of Thiele-Innes element F for the first orbit
+  g_thiele_innes                           mas          Thiele-Innes element G for the first orbit
+  g_thiele_innes_error                     mas          Standard error of Thiele-Innes element G for the first orbit
+  period                                   d            Orbital period for the first orbit.
+  period_error                             d            Standard error of Orbital period for the first orbit.
+  t_periastron                             d            Epoch of periastron passage for the first orbit.
+  t_periastron_error                       d            Standard error of Epoch of periastron passage for the first orbit.
+  arg_periastron                           deg          Argument of periastron
+  arg_periastron_error                     deg          Standard error of Argument of periastron
+  eccentricity                                          Orbital eccentricity for the first orbit.
+  eccentricity_error                                    Standard error of Orbital eccentricity for the first orbit.
+  inclination                              deg          Orbital inclination for the first orbit
+  inclination_error                        deg          Standard error of Orbital inclination for the first orbit
+  semi_major_axis                          mas          Angular semi-major axis of the photocentre for the first orbit
+  semi_major_axis_error                    mas          Standard error of Angular semi-major axis of the photocentre for the first orbit
+  pos_ascending_node                       deg          Position angle of the ascending node for the first orbit
+  pos_ascending_node_error                 deg          Standard error of the ascending node for the first orbit
+  semi_amplitude_primary                   km.s**-1     The semiamplitude of the radial velocity curve for first component of the inner system
+  semi_amplitude_primary_error             km.s**-1     Standard error of the semiamplitude of the radial velocity curve for first component of th
+  semi_amplitude_secondary                 km.s**-1     The semiamplitude of the radial velocity curve for second component of the inner system
+  semi_amplitude_secondary_error           km.s**-1     Standard error of the semiamplitude of the radial velocity curve for second component of t
+  tuwe                                                  Transit unit-weight error
+  tuwe_uncertainty_rescaled                             Have the transit-binned uncertainties been multiplied by the TUWE?
+  a_thiele_innes2                          mas          Thiele-Innes element A for the second orbit.
+  a_thiele_innes2_error                    mas          Standard error of Thiele-Innes element A for the second orbit.
+  b_thiele_innes2                          mas          Thiele-Innes element B for the second orbit.
+  b_thiele_innes2_error                    mas          Standard error of Thiele-Innes element B for the second orbit.
+  f_thiele_innes2                          mas          Thiele-Innes element F for the second orbit.
+  f_thiele_innes2_error                    mas          Standard error of Thiele-Innes element F for the second orbit.
+  g_thiele_innes2                          mas          Thiele-Innes element G for the second orbit.
+  g_thiele_innes2_error                    mas          Standard error of Thiele-Innes element G for the second orbit.
+  period2                                  d            Orbital period for the second orbit.
+  period2_error                            d            Standard error of Orbital period for the second orbit.
+  t_periastron2                            d            Epoch of periastron passage for the second orbit.
+  t_periastron2_error                      d            Standard error of Epoch of periastron passage for the second orbit.
+  arg_periastron2                          km.s**-1     Argument of periastron of the outer system
+  arg_periastron2_error                    km.s**-1     Standard error of Argument of periastron of the outer system
+  eccentricity2                                         Orbital eccentricity for the second orbit.
+  eccentricity2_error                                   Standard error of Orbital eccentricity for the first orbit.
+  inclination2                             deg          Orbital inclination for the second orbit
+  inclination2_error                       deg          Standard error of Orbital inclination or the second orbit
+  semi_major_axis2                         mas          Angular semi-major axis of the photocentre for the second orbit
+  semi_major_axis2_error                   mas          Standard error of Angular semi-major axis of the photocentre for the second orbit
+  pos_ascending_node2                      deg          Position angle of the ascending node for the second orbit
+  pos_ascending_node2_error                deg          Standard error of the ascending node for the second orbit
+  semi_amplitude_primary2                  km.s**-1     The semiamplitude of the radial velocity curve of the outer system
+  semi_amplitude_primary2_error            km.s**-1     Standard error of the radial velocity curve of the outer system
+  acceleration_ra                          mas.yr**-2   Acceleration in RA
+  acceleration_ra_error                    mas.yr**-2   Standard error of Acceleration in RA
+  acceleration_dec                         mas.yr**-2   Acceleration in DEC
+  acceleration_dec_error                   mas.yr**-2   Standard error of Acceleration in DEC
+  derivative_acceleration_ra               mas.yr**-3   Time derivative of the accel. in RA
+  derivative_acceleration_ra_error         mas.yr**-3   Standard error of Time derivative of the acceleration in RA
+  derivative_acceleration_dec              mas.yr**-3   Time derivative of the accel. in DEC
+  derivative_acceleration_dec_error        mas.yr**-3   Standard error of Time derivative of the acceleration in DEC
+  center_of_mass_velocity                  km.s**-1     The velocity of the centre of mass
+  center_of_mass_velocity_error            km.s**-1     Standard error of the velocity of the centre of mass
+  first_derivative_velocity                km.s**-1.d**-1 First order derivative of the velocity
+  first_derivative_velocity_error          km.s**-1.d**-1 Standard error of First order derivative of the velocity
+  second_derivative_velocity               km.s**-1.d**-2 Second order derivative of the velocity
+  second_derivative_velocity_error         km.s**-1.d**-2 Standard error of Second order derivative of the velocity
+  third_derivative_velocity                km.s**-1.d**-3 Third order derivative of the velocity
+  third_derivative_velocity_error          km.s**-1.d**-3 Standard error of Third order derivative of the velocity
+  fourth_derivative_velocity               km.s**-1.d**-4 Fourth order derivative of the velocity
+  fourth_derivative_velocity_error         km.s**-1.d**-4 Standard error of Fourth order derivative of the velocity
+  velocity_scan_angle_sine1                km.s**-1     Fitted sine value of the radial velocity scan angle model
+  velocity_scan_angle_sine1_error          km.s**-1     Standard error of fitted sine value of the RV scan angle model
+  velocity_scan_angle_cosine1              km.s**-1     Fitted cosine value of the radial velocity scan angle model
+  velocity_scan_angle_cosine1_error        km.s**-1     Standard error of fitted cosine value of the RV scan angle model
+  velocity_scan_angle_sine2                km.s**-1     Fitted sine value of the radial velocity double scan angle model
+  velocity_scan_angle_sine2_error          km.s**-1     Standard error of fitted sine value of the RV double scan angle model
+  velocity_scan_angle_cosine2              km.s**-1     Fitted cosine value of the radial velocity double scan angle model
+  velocity_scan_angle_cosine2_error        km.s**-1     Standard error of fitted cosine value of the RV double scan angle model
+  degree_of_trend                                       the degree of the trend
+  largest_gap_in_phase                                  the width of the largest gap in the phase
+  conf_spectro_period                                   the confidence of the spectro period
+  f_statistics                                          An F-statistic between the solution chi-square and the variance of Vrads
+  mass_function                            solMass      The mass function of the SB1 solution
+  sb2_orth_corr_coeff                                   The orthogonal correlation coefficient V2 vs V1
+  n_sucessive_empty_bins                                Split Vrads into bins and count the number of empty bins
+  n_edge_observations                                   The number of observations at the edge
+  n_significant_periods                                 The number of significant peaks in the peridogram
+  highest_peaks_ratio                                   The ratio of two highest significant peaks in the peridogram
+  bootstrap_probability                                 Probability of the first period being robust to a bootstrap procedure
+  bootstrap_probability2                                Probability of the second period being robust to a bootstrap procedure
+
+## gaiadr4.nss_multiplicity
+  solution_id                                           Solution identifier
+  source_id                                             Source Identifier
+  number_of_pairs                                       Number of pairs
+  related_sources                                       Identifiers of related sources
+
+## gaiadr4.nss_non_linear_spectro
+  solution_id                                           Solution Identifier
+  source_id                                             Source Identifier
+  solution_type                                         NSS model adopted
+  subtype                                               NSS model sub-type. Bit index as text
+  bit_index                                             Boolean mask for the fields in the correlation matrix
+  correlations                                          Vector form of the upper triangle of the correlation matrix
+  obj_func_value                                        Value of the objective function at the solution
+  gof                                                   Goodness of fit in the Hipparcos sense
+  efficiency                                            Significance of the solution (i.e. how worth keeping a model is)
+  flags                                                 Quality flags for the achieved NSS solution
+  rv_n_obs_primary                                      Total number of radial velocities considered for the primary
+  rv_n_good_obs_primary                                 Total number of radial velocities actually used for the primary
+  mean_velocity                            km.s**-1     Mean velocity
+  mean_velocity_error                      km.s**-1     Standard error of Mean velocity
+  first_derivative_velocity                km.s**-1.d**-1 First order derivative of the velocity
+  first_derivative_velocity_error          km.s**-1.d**-1 Standard error of First order derivative of the velocity
+  second_derivative_velocity               km.s**-1.d**-2 Second order derivative of the velocity
+  second_derivative_velocity_error         km.s**-1.d**-2 Standard error of Second order derivative of the velocity
+  third_derivative_velocity                km.s**-1.d**-3 Third order derivative of the velocity
+  third_derivative_velocity_error          km.s**-1.d**-3 Standard error of Third order derivative of the velocity
+  fourth_derivative_velocity               km.s**-1.d**-4 Fourth order derivative of the velocity
+  fourth_derivative_velocity_error         km.s**-1.d**-4 Standard error of Fourth order derivative of the velocity
+  velocity_offset                          km.s**-1     y Intercept of the fitted line V2 = f(V1)
+  velocity_offset_error                    km.s**-1     Standard error of yIntercept
+  velocity_primary_rms                     km.s**-1     RMS of the primary velocity
+  velocity_secondary_rms                   km.s**-1     RMS of the secondary velocity
+  additive_noise_primary                   km.s**-1     Additive noise for the primary
+  additive_noise_secondary                 km.s**-1     Additive noise for the secondary
+  velocity_scan_angle_sine1                km.s**-1     Fitted sine value of the radial velocity scan angle model
+  velocity_scan_angle_sine1_error          km.s**-1     Standard error of fitted sine value of the RV scan angle model
+  velocity_scan_angle_cosine1              km.s**-1     Fitted cosine value of the radial velocity scan angle model
+  velocity_scan_angle_cosine1_error        km.s**-1     Standard error of fitted cosine value of the RV scan angle model
+  velocity_scan_angle_sine2                km.s**-1     Fitted sine value of the radial velocity double scan angle model
+  velocity_scan_angle_sine2_error          km.s**-1     Standard error of fitted sine value of the RV double scan angle model
+  velocity_scan_angle_cosine2              km.s**-1     Fitted cosine value of the radial velocity double scan angle model
+  velocity_scan_angle_cosine2_error        km.s**-1     Standard error of fitted cosine value of the RV double scan angle model
+  degree_of_trend                                       the degree of the trend
+  largest_gap_in_pseudo_phase                           the width of the largest gap in the pseudo phase (time / time baseline)
+  f_statistics                                          An F-statistic between the solution chi-square and the variance of Vrads
+  sb2_orth_corr_coeff                                   The orthogonal correlation coefficient V2 vs V1 (only double lined solutions)
+  n_sucessive_empty_bins                                Split Vrads into 30 bins and count the number of successive empty bins
+  n_edge_observations                                   The number of observations at the edge to be discarded after the splitting into 30 bins
+
+## gaiadr4.nss_orbital_alternative_validation_criteria_k1_a0
+  source_id                                             Source Identifier (DR4)
+  solution_type                                         NSS model adopted
+  solution_origin                                       Origin of the solution in the archive
+  model_type                                            Type of the selected model (K1A0)
+  strict_sample                                         Whether the target belongs to the strict sample
+  gold_sample                                           Whether the target belongs to the gold sample
+  gaia_candidate_id                                     Gaia candidate ID in the format Gaia-ASOI-NNNNN
+  white_dwarf_candidate                                 Whether the companion is a white dwarf candidate
+  dbic_k0                                               min(BIC K0A*H*) - BIC model
+  dbic_k1                                               min(BIC K1A*H*) - BIC model
+  dbic_k1_hp                                            min(BIC K1A*H+) - BIC model
+  periodogram_period                       d            Period of the highest peak in the periodogram
+  periodogram_log10fap                                  False alarm probability (log10) of the periodogram
+  reduced_chi2_with_jitter                              Reduced chi2 of the model, including the jitter term in the uncertainties
+  reduced_chi2_without_jitter                           Reduced chi2 of the model, without the jitter term in the uncertainties
+  dfreq_h3                                 d**-1        Frequency difference between the highest peaks in the periodogram
+  scanangle_ampl_h3                        mas          Fitted amplitude of the scan-angle 3rd harmonics in the model
+  scanangle_ampl_h3_error                  mas          Uncertainty on the amplitude of the scan-angle 3rd harmonics
+  semi_major_axis_h3                       mas          Semi-major axis of the Keplerian in the model
+  semi_major_axis_h3_error                 mas          Uncertainty on the semi-major axis of the Keplerian in the scan-angle 3rd harmonics model
+  spectral_range                                        Colour-based spectral range over which the mixture model is built
+  tier                                                  Tier (companion mass range) to which the companion belongs
+  metallicity_conditionned                              Whether the GSP-Spec metallicity has been used for this source to build the mixture model
+  p_dark                                                Fraction of systems with the same magnitude shift from the main sequence
+  c_bright                                              Fraction of systems fainter than the source that belong to the bright component of the mix
+  spectral_type_eem                                     Spectral Type from interpolation in EEM(G-Rp)
+  m1_g_rp_eem                              solMass      Primary mass from interpolation in EEM(G-Rp)
+  m1_origin                                             Origin of the primary mass used to compute dark-inversion companion mass
+  m2_dark                                  jupiterMass  Dark-inversion companion mass using photocentric mass function
+  p_dark_raw                                            Fraction of systems with the same magnitude shift from the main sequence
+  c_bright_raw                                          Fraction of systems fainter than the source that belong to the bright component
+
+## gaiadr4.nss_orbital_alternative_validation_criteria_k1_a23
+  source_id                                             Source Identifier (DR4)
+  solution_type                                         NSS model adopted
+  solution_origin                                       Origin of the solution in the archive
+  model_type                                            Type of the selected model (K1A2 or K1A3)
+  dbic_k0                                               min(BIC K0A*H*) - BIC model
+  dbic_k1_hp                                            min(BIC K1A*H+) - BIC model
+  dbic_k1_a0_h0                                         BIC K1A0H0 - BIC model
+  dbic_k1_a2_h0                                         BIC K1A2H0 - BIC model
+  periodogram_period                       d            Period of the highest peak in the periodogram
+  periodogram_log10fap                                  False alarm probability (log10) of the periodogram
+  reduced_chi2_with_jitter                              Reduced chi2 of the model, including the jitter term in the uncertainties
+  reduced_chi2_without_jitter                           Reduced chi2 of the model, without the jitter term in the uncertainties
+  dfreq_h3                                 d**-1        Frequency difference between the highest peaks in the periodogram
+  scanangle_ampl_h3                        mas          Fitted amplitude of the scan-angle 3rd harmonics in the model
+  scanangle_ampl_h3_error                  mas          Uncertainty on the amplitude of the scan-angle 3rd harmonics
+  semi_major_axis_h3                       mas          Semi-major axis of the Keplerian in the model
+  semi_major_axis_h3_error                 mas          Uncertainty on the semi-major axis of the Keplerian in the scan-angle 3rd harmonics model
+
+## gaiadr4.nss_orbital_alternative_validation_criteria_k2_a0
+  source_id                                             Source Identifier (DR4)
+  solution_type                                         NSS model adopted
+  solution_origin                                       Origin of the solution in the archive
+  model_type                                            Type of the selected model (K2A0)
+  strict_sample                                         Whether the target belongs to the strict sample
+  dbic_k0                                               min(BIC K0A*H*) - BIC model
+  dbic_k1                                               min(BIC K1A*H*) - BIC model
+  dbic_k1_hp                                            min(BIC K1A*H+) - BIC model
+  dbic_k2_hp                                            min(BIC K2A0H+) - BIC model
+  periodogram_period                       d            Period of the highest peak in the first periodogram
+  periodogram_log10fap                                  False alarm probability (log10) of the first periodogram
+  periodogram2_period                      d            Period of the highest peak in the second periodogram
+  periodogram2_log10fap                                 False alarm probability (log10) of the second periodogram
+  reduced_chi2_with_jitter                              Reduced chi2 of the model, including the jitter term in the uncertainties
+  reduced_chi2_without_jitter                           Reduced chi2 of the model, without the jitter term in the uncertainties
+  dfreq_h3                                 d**-1        Frequency difference between the highest peaks in the first periodogram
+  dfreq2_h3                                d**-1        Frequency difference between the highest peaks in the second periodogram
+  scanangle_ampl_h3                        mas          Fitted amplitude of the scan-angle 3rd harmonics in the model
+  scanangle_ampl_h3_error                  mas          Uncertainty on the amplitude of the scan-angle 3rd harmonics
+  semi_major_axis_h3                       mas          Semi-major axis of the first Keplerian in the model
+  semi_major_axis_h3_error                 mas          Uncertainty on the semi-major axis of the first Keplerian in the scan-angle 3rd harmonics 
+  semi_major_axis2_h3                      mas          Semi-major axis of the second Keplerian in the model
+  semi_major_axis2_h3_error                mas          Uncertainty on the semi-major axis of the second Keplerian in the scan-angle 3rd harmonics
+  mass_inner                               solMass      Mass used for the inner companion to compute the Hill stability criterion
+  mass_inner_origin                                     Origin of the mass used for the inner companion to compute the Hill stability criterion
+  mass_outer                               solMass      Mass used for the outer companion to compute the Hill stability criterion
+  mass_outer_origin                                     Origin of the mass used for the outer companion to compute the Hill stability criterion
+  hill_ratio                                            Hill stability criterion
+  mutual_inclination_posterior                          Posterior probability for the mutual inclination between both orbits.
+
+## gaiadr4.nss_resolved_pair
+  solution_id                                           Solution Identifier
+  source_id                                             Source Identifier for the primary source
+  source_id_secondary                                   Source Identifier for the secondary source
+  solution_type                                         NSS model adopted
+  correlations                                          Vector form of the upper triangle of the correlation matrix
+  obj_func_value                                        Value of the objective function at the solution
+  efficiency                                            The efficiency of the solution, measuring the total amount of correlation between the fitt
+  flags                                                 Quality flags for the achieved NSS solution
+  rv_used                                               Availability and use of radial velocity
+  astrometric_jitter                       mas          Uncorrelated astrometric jitter term
+  astrometric_n_obs_al_primary                          Total astrometric transit observations in AL considered for the primary source
+  astrometric_n_good_obs_al_primary                     Total astrometric transit observations in AL actually used for the primary source
+  astrometric_n_obs_al_secondary                        Total astrometric transit observations in AL considered for the secondary source
+  astrometric_n_good_obs_al_secondary                   Total astrometric transit observations in AL actually used for the secondary source
+  ra_primary                               deg          Right ascension of the primary source
+  ra_primary_error                         mas          Standard error of right ascension of the primary source
+  dec_primary                              deg          Declination of the primary source
+  dec_primary_error                        mas          Standard error of declination of the primary source
+  ra_primary_offset                        mas          Offset in right ascension between the primary component and its reference position
+  ra_primary_offset_error                  mas          Standard error of right ascension offset of the primary source
+  dec_primary_offset                       mas          Offset in declination between the primary component and its reference position
+  dec_primary_offset_error                 mas          Standard error of declination offset of the primary source
+  parallax                                 mas          Parallax of the primary source
+  parallax_error                           mas          Standard error of parallax of the primary source
+  pmra_primary                             mas.yr**-1   Proper motion in right ascension direction of the primary source
+  pmra_primary_error                       mas.yr**-1   Standard error of proper motion in right ascension direction of the primary source
+  pmdec_primary                            mas.yr**-1   Proper motion in declination direction of the primary source
+  pmdec_primary_error                      mas.yr**-1   Standard error of proper motion in declination direction of the primary source
+  ra_diff                                  deg          Right ascension offset between the secondary and the primary source
+  ra_diff_error                            mas          Standard error on the right ascension offset between the secondary and the primary source
+  dec_diff                                 deg          Declination offset between the secondary and the primary source
+  dec_diff_error                           mas          Standard error on the declination offset between the secondary and the primary source
+  ra_offset_diff                           mas          Difference in the offsets in right ascension
+  ra_offset_diff_error                     mas          Standard error of difference of right ascension offsets beween the secondary and primary s
+  dec_offset_diff                          mas          Difference in the offsets in declination
+  dec_offset_diff_error                    mas          Standard error of difference of declination offsets beween the secondary and primary sourc
+  pmra_diff                                mas.yr**-1   Difference in proper motion in right ascension between the secondary and the primary sourc
+  pmra_diff_error                          mas.yr**-1   Standard error in the difference in proper motion in right ascension between the secondary
+  pmdec_diff                               mas.yr**-1   Difference in proper motion in declination between the secondary and the primary source
+  pmdec_diff_error                         mas.yr**-1   Standard error in the difference in proper motion in declination between the secondary and
+  acceleration_ra_primary                  mas.yr**-2   Acceleration in RA of the primary source
+  acceleration_ra_primary_error            mas.yr**-2   Standard error of Acceleration in RA of the primary source
+  acceleration_dec_primary                 mas.yr**-2   Acceleration in DEC of the primary source
+  acceleration_dec_primary_error           mas.yr**-2   Standard error of Acceleration in DEC of the primary source
+  acceleration_ra_diff                     mas.yr**-2   Difference in acceleration in right ascension between the secondary and the primary source
+  acceleration_ra_diff_error               mas.yr**-2   Standard error of the difference in acceleration in right ascension
+  acceleration_dec_diff                    mas.yr**-2   Difference in acceleration in declination between the secondary and the primary source
+  acceleration_dec_diff_error              mas.yr**-2   Standard error of the difference in acceleration in declination
+  derivative_acceleration_ra_primary       mas.yr**-3   Time derivative of the accel. in RA of the primary source
+  derivative_acceleration_ra_primary_error mas.yr**-3   Standard error of Time derivative of the acceleration (jerk) in right ascension of the pri
+  derivative_acceleration_dec_primary      mas.yr**-3   Time derivative of the accel. in DEC of the primary source
+  derivative_acceleration_dec_primary_error mas.yr**-3   Standard error of Time derivative of the acceleration (jerk) in declination of the primary
+  derivative_acceleration_ra_diff          mas.yr**-3   Difference in time derivative of the acceleration (jerk) in right ascension between the se
+  derivative_acceleration_ra_diff_error    mas.yr**-3   Standard error of the difference in the time derivative of the acceleration in right ascen
+  derivative_acceleration_dec_diff         mas.yr**-3   Difference in time derivative of the acceleration (jerk) in declination between the second
+  derivative_acceleration_dec_diff_error   mas.yr**-3   Standard error of the difference in the time derivative of the acceleration in declination
+  standard_dev_residual_al_primary         mas          Standard deviation of the AL residuals for component 1
+  standard_dev_residual_al_secondary       mas          Standard deviation of the AL residuals for component 2
+  ra_barycentre                            deg          Barycentre right ascension at the reference epoch
+  dec_barycentre                           deg          Barycentre declination at the reference epoch
+  pmra_barycentre                          mas.yr**-1   Average proper motion of barycentre in right ascension
+  pmdec_barycentre                         mas.yr**-1   Average proper motion of barycentre in declination
+  fractional_mass_from_acceleration                     Fractional mass derived from the acceleration
+  fractional_mass_from_derivative_acceleration              Fractional mass derived from the derivative of the acceleration
+  separation                               mas          Angular separation at the reference epoch
+  separation_au                            AU           Linear separation at the reference epoch
+  bic                                                   BIC of the solution
+  num_used_primary                                      Number of used (binned CCD) along-scan transits used for the primary source
+  num_used_secondary                                    Number of used (binned CCD) along-scan transits used for the secondary source
+  n_outliers                                            Number of outliers of the solution
+  chi2_with_astrometric_jitter                          chi2 with astrometric jitter for the solution
+  curvature_relative_motion                mas**-1      Curvature of the relative motion
+  curvature_relative_motion_significance                Significance of the relative-motion curvature
+  gof_without_astrometric_jitter                        Goodness of fit without astrometric jitter
+  gof_with_astrometric_jitter                           Goodness of fit with astrometric jitter
+  delta_bic_not_retained_models                         Delta BIC with respect to the other (non-adopted) models
+  physical_flags                                        Physical flags characterising the solution
+  tuwe_primary                                          Transit unit-weight error for the primary
+  tuwe_secondary                                        Transit unit-weight error for the secondary
+  perspective_accel_in_primary                          Set if the input data of the primary component has been modified to account for the perspe
+  perspective_accel_in_secondary                        Set if the input data of the secondary component has been modified to account for the pers
+  parallax_significance                                 Significance of the parallax
+  total_mass_from_separation_au            solMass      Total mass
+  primary_inv_companion_mass_low_lim       solMass      Lower limit on mass of invisible companion to primary
+  secondary_inv_companion_mass_low_lim     solMass      Lower limit on mass of invisible companion to secondary
+  accelerations_angle                      deg          Angle between primary and secondary acceleration vectors at the reference epoch
+  position_angle                           deg          Position angle of the secondary as seen from the primary at the reference epoch
+  radius_vector_acceleration_angle         deg          Angle between separation vector and acceleration vector (of primary) at the reference epoc
+  rv_primary_used_in_astrometry            km.s**-1     Radial velocity used for perspective acceleration correction
+  rv_secondary_used_in_astrometry          km.s**-1     Radial velocity used for perspective acceleration correction
+  significance_of_additional_parameters                 significance of parameters added in the present model
+
+## gaiadr4.nss_resolved_pair_supp
+  solution_id                                           Solution Identifier
+  source_id                                             Source Identifier for the primary source
+  source_id_secondary                                   Source Identifier for the secondary source
+  solution_type                                         NSS model adopted
+  correlations                                          Vector form of the upper triangle of the correlation matrix
+  obj_func_value                                        Value of the objective function at the solution
+  efficiency                                            The efficiency of the solution, measuring the total amount of correlation between the fitt
+  flags                                                 Quality flags for the achieved NSS solution
+  rv_used                                               Availability and use of radial velocity
+  astrometric_jitter                       mas          Uncorrelated astrometric jitter term
+  astrometric_n_obs_al_primary                          Total astrometric transit observations in AL considered for the primary source
+  astrometric_n_good_obs_al_primary                     Total astrometric transit observations in AL actually used for the primary source
+  astrometric_n_obs_al_secondary                        Total astrometric transit observations in AL considered for the secondary source
+  astrometric_n_good_obs_al_secondary                   Total astrometric transit observations in AL actually used for the secondary source
+  ra_primary                               deg          Right ascension of the primary source
+  ra_primary_error                         mas          Standard error of right ascension of the primary source
+  dec_primary                              deg          Declination of the primary source
+  dec_primary_error                        mas          Standard error of declination of the primary source
+  ra_primary_offset                        mas          Offset in right ascension between the primary component and its reference position
+  ra_primary_offset_error                  mas          Standard error of right ascension offset of the primary source
+  dec_primary_offset                       mas          Offset in declination between the primary component and its reference position
+  dec_primary_offset_error                 mas          Standard error of declination offset of the primary source
+  parallax                                 mas          Parallax of the primary source
+  parallax_error                           mas          Standard error of parallax of the primary source
+  pmra_primary                             mas.yr**-1   Proper motion in right ascension direction of the primary source
+  pmra_primary_error                       mas.yr**-1   Standard error of proper motion in right ascension direction of the primary source
+  pmdec_primary                            mas.yr**-1   Proper motion in declination direction of the primary source
+  pmdec_primary_error                      mas.yr**-1   Standard error of proper motion in declination direction of the primary source
+  ra_diff                                  deg          Right ascension offset between the secondary and the primary source
+  ra_diff_error                            mas          Standard error on the right ascension offset between the secondary and the primary source
+  dec_diff                                 deg          Declination offset between the secondary and the primary source
+  dec_diff_error                           mas          Standard error on the declination offset between the secondary and the primary source
+  ra_offset_diff                           mas          Difference in the offsets in right ascension
+  ra_offset_diff_error                     mas          Standard error of difference of right ascension offsets beween the secondary and primary s
+  dec_offset_diff                          mas          Difference in the offsets in declination
+  dec_offset_diff_error                    mas          Standard error of difference of declination offsets beween the secondary and primary sourc
+  pmra_diff                                mas.yr**-1   Difference in proper motion in right ascension between the secondary and the primary sourc
+  pmra_diff_error                          mas.yr**-1   Standard error in the difference in proper motion in right ascension between the secondary
+  pmdec_diff                               mas.yr**-1   Difference in proper motion in declination between the secondary and the primary source
+  pmdec_diff_error                         mas.yr**-1   Standard error in the difference in proper motion in declination between the secondary and
+  acceleration_ra_primary                  mas.yr**-2   Acceleration in RA of the primary source
+  acceleration_ra_primary_error            mas.yr**-2   Standard error of Acceleration in RA of the primary source
+  acceleration_dec_primary                 mas.yr**-2   Acceleration in DEC of the primary source
+  acceleration_dec_primary_error           mas.yr**-2   Standard error of Acceleration in DEC of the primary source
+  acceleration_ra_diff                     mas.yr**-2   Difference in acceleration in right ascension between the secondary and the primary source
+  acceleration_ra_diff_error               mas.yr**-2   Standard error of the difference in acceleration in right ascension
+  acceleration_dec_diff                    mas.yr**-2   Difference in acceleration in declination between the secondary and the primary source
+  acceleration_dec_diff_error              mas.yr**-2   Standard error of the difference in acceleration in declination
+  derivative_acceleration_ra_primary       mas.yr**-3   Time derivative of the accel. in RA of the primary source
+  derivative_acceleration_ra_primary_error mas.yr**-3   Standard error of Time derivative of the acceleration (jerk) in right ascension of the pri
+  derivative_acceleration_dec_primary      mas.yr**-3   Time derivative of the accel. in DEC of the primary source
+  derivative_acceleration_dec_primary_error mas.yr**-3   Standard error of Time derivative of the acceleration (jerk) in declination of the primary
+  derivative_acceleration_ra_diff          mas.yr**-3   Difference in time derivative of the acceleration (jerk) in right ascension between the se
+  derivative_acceleration_ra_diff_error    mas.yr**-3   Standard error of the difference in the time derivative of the acceleration in right ascen
+  derivative_acceleration_dec_diff         mas.yr**-3   Difference in time derivative of the acceleration (jerk) in declination between the second
+  derivative_acceleration_dec_diff_error   mas.yr**-3   Standard error of the difference in the time derivative of the acceleration in declination
+  standard_dev_residual_al_primary         mas          Standard deviation of the AL residuals for component 1
+  standard_dev_residual_al_secondary       mas          Standard deviation of the AL residuals for component 2
+  ra_barycentre                            deg          Barycentre right ascension at the reference epoch
+  dec_barycentre                           deg          Barycentre declination at the reference epoch
+  pmra_barycentre                          mas.yr**-1   Average proper motion of barycentre in right ascension
+  pmdec_barycentre                         mas.yr**-1   Average proper motion of barycentre in declination
+  fractional_mass_from_acceleration                     Fractional mass derived from the acceleration
+  fractional_mass_from_derivative_acceleration              Fractional mass derived from the derivative of the acceleration
+  separation                               mas          Angular separation at the reference epoch
+  separation_au                            AU           Linear separation at the reference epoch
+  bic                                                   BIC of the solution
+  num_used_primary                                      Number of used (binned CCD) along-scan transits used for the primary source
+  num_used_secondary                                    Number of used (binned CCD) along-scan transits used for the secondary source
+  n_outliers                                            Number of outliers of the solution
+  chi2_with_astrometric_jitter                          chi2 with astrometric jitter for the solution
+  curvature_relative_motion                mas**-1      Curvature of the relative motion
+  curvature_relative_motion_significance                Significance of the relative-motion curvature
+  gof_without_astrometric_jitter                        Goodness of fit without astrometric jitter
+  gof_with_astrometric_jitter                           Goodness of fit with astrometric jitter
+  delta_bic_not_retained_models                         Delta BIC with respect to the other (non-adopted) models
+  physical_flags                                        Physical flags characterising the solution
+  tuwe_primary                                          Transit unit-weight error for the primary
+  tuwe_secondary                                        Transit unit-weight error for the secondary
+  perspective_accel_in_primary                          Set if the input data of the primary component has been modified to account for the perspe
+  perspective_accel_in_secondary                        Set if the input data of the secondary component has been modified to account for the pers
+  parallax_significance                                 Significance of the parallax
+  total_mass_from_separation_au            solMass      Total mass
+  primary_inv_companion_mass_low_lim       solMass      Lower limit on mass of invisible companion to primary
+  secondary_inv_companion_mass_low_lim     solMass      Lower limit on mass of invisible companion to secondary
+  accelerations_angle                      deg          Angle between primary and secondary acceleration vectors at the reference epoch
+  position_angle                           deg          Position angle of the secondary as seen from the primary at the reference epoch
+  radius_vector_acceleration_angle         deg          Angle between separation vector and acceleration vector (of primary) at the reference epoc
+  rv_primary_used_in_astrometry            km.s**-1     Radial velocity used for perspective acceleration correction
+  rv_secondary_used_in_astrometry          km.s**-1     Radial velocity used for perspective acceleration correction
+  significance_of_additional_parameters                 significance of parameters added in the present model
+
+## gaiadr4.nss_two_body_orbit
+  solution_id                                           Solution Identifier
+  source_id                                             Source Identifier
+  solution_type                                         NSS model adopted
+  original_solution_types                               Original types of the solutions before combination
+  subtype                                               NSS model sub-type
+  bit_index                                             boolean mask for the fields in the correlation matrix
+  obj_func_value                                        value of the objective function at the solution
+  gof                                                   goodness of fit in the Hipparcos sense
+  significance                                          The significance of the solution (i.e. how worth keeping a model is)
+  efficiency                                            Efficiency of the solution
+  bic                                                   Bayesian Information Criterion
+  flags                                                 Quality flag for the achieved NSS solution
+  correlations                                          Vector form of the upper triangle of the correlation matrix (column-major ordered)
+  astrometric_n_obs_al                                  Total astrometric CCD observations in AL considered
+  astrometric_n_good_obs_al                             Total astrometric CCD observations in AL actually used
+  ra                                       deg          Right ascension
+  ra_error                                 mas          Standard error of right ascension
+  dec                                      deg          Declination
+  dec_error                                mas          Standard error of declination
+  parallax                                 mas          Parallax
+  parallax_error                           mas          Standard error of parallax
+  pmra                                     mas.yr**-1   Proper motion in right ascension direction
+  pmra_error                               mas.yr**-1   Standard error of proper motion in right ascension direction
+  pmdec                                    mas.yr**-1   Proper motion in declination direction
+  pmdec_error                              mas.yr**-1   Standard error of proper motion in declination direction
+  period                                   d            Orbital Period
+  period_error                             d            Standard error of Orbital Period
+  t_periastron                             d            Periastron epoch
+  t_periastron_error                       d            Standard error of Periastron epoch
+  eccentricity                                          eccentricity
+  eccentricity_error                                    Standard error of eccentricity
+  inclination                              deg          Orbital inclination
+  inclination_error                        deg          Standard error of Orbital inclination
+  arg_periastron                           deg          Argument of periastron
+  arg_periastron_error                     deg          Standard error of Argument of periastron
+  pos_ascending_node                       deg          Position angle of the ascending node
+  pos_ascending_node_error                 deg          Standard error of the ascending node
+  semi_major_axis                          mas          Angular semi-major axis of the photocentre or of the variable component
+  semi_major_axis_error                    mas          Standard error of Angular semi-major axis of the photocentre or of the variable component
+  a_thiele_innes                           mas          Thiele-Innes element A
+  a_thiele_innes_error                     mas          Standard error of Thiele-Innes element A
+  b_thiele_innes                           mas          Thiele-Innes element B
+  b_thiele_innes_error                     mas          Standard error of Thiele-Innes element B
+  f_thiele_innes                           mas          Thiele-Innes element F
+  f_thiele_innes_error                     mas          Standard error of Thiele-Innes element F
+  g_thiele_innes                           mas          Thiele-Innes element G
+  g_thiele_innes_error                     mas          Standard error of Thiele-Innes element G
+  astrometric_jitter                       mas          Astrometric jitter term
+  astrometric_jitter_error                 mas          Astrometric jitter standard error
+  ref_flux_g                               k'electron'.s**-1 Reference flux in the G band
+  flux_factor_cms_vim                                   Fcms / Fg flux factor
+  flux_factor_cms_vim_error                             Standard error of reference flux factor
+  tuwe_uncertainty_rescaled                             Have the transit-binned uncertainties been multiplied by the TUWE?
+  tuwe                                                  Transit unit-weight error
+  rv_used                                               Availability and use of radial velocity
+  rv_used_in_astrometry                    km.s**-1     Assumed radial velocity of the source used in the astrometric solution
+  rv_n_obs_primary                                      Total number of radial velocities considered for the primary
+  rv_n_good_obs_primary                                 Total number of radial velocities actually used for the primary
+  rv_n_obs_secondary                                    Total number of radial velocities considered for the secondary in the case of SB2
+  rv_n_good_obs_secondary                               Total number of radial velocities actually used for the secondary in the case of SB2
+  center_of_mass_velocity                  km.s**-1     The velocity of the centre of mass
+  center_of_mass_velocity_error            km.s**-1     Standard error of the velocity of the centre of mass
+  semi_amplitude_primary                   km.s**-1     Semi-amplitude of the radial velocity curve for first component
+  semi_amplitude_primary_error             km.s**-1     Standard error of semi-amplitude of the primary
+  semi_amplitude_secondary                 km.s**-1     The semiamplitude of the radial velocity curve for second component
+  semi_amplitude_secondary_error           km.s**-1     Standard error of The semiamplitude of the radial velocity curve for second component
+  velocity_scan_angle_sine1                km.s**-1     Fitted sine value of the radial velocity scan angle model
+  velocity_scan_angle_sine1_error          km.s**-1     Standard error of fitted sine value of the RV scan angle model
+  velocity_scan_angle_cosine1              km.s**-1     Fitted cosine value of the radial velocity scan angle model
+  velocity_scan_angle_cosine1_error        km.s**-1     Standard error of fitted cosine value of the RV scan angle model
+  velocity_scan_angle_sine2                km.s**-1     Fitted sine value of the radial velocity double scan angle model
+  velocity_scan_angle_sine2_error          km.s**-1     Standard error of fitted sine value of the RV double scan angle model
+  velocity_scan_angle_cosine2              km.s**-1     Fitted cosine value of the radial velocity double scan angle model
+  velocity_scan_angle_cosine2_error        km.s**-1     Standard error of fitted cosine value of the RV double scan angle model
+  largest_gap_in_phase                                  The width of the largest gap in the phase
+  conf_spectro_period                                   The probability of the period for not being due to (gaussian white) noise.
+  f_statistics                                          An F-statistic between the solution chi-square and the variance of Vrads
+  mass_function                            solMass      The spectroscopic mass function of the SB1 solution
+  sb2_orth_corr_coeff                                   The orthogonal correlation coefficient V2 vs V1
+  n_sucessive_empty_bins                                The number of empty bins when splitting RV into bins
+  n_edge_observations                                   The number of observations at the edge
+  n_significant_periods                                 The number of significant peaks in the peridogram
+  highest_peaks_ratio                                   The ratio of two highest significant peaks in the peridogram
+  bootstrap_probability                                 Probability of the period being robust to a bootstrap procedure
+  phot_g_n_obs                                          Total number of G photometry measurements considered
+  phot_g_n_good_obs                                     Total number of G photometry measurements actually used
+  esinw                                                 Eccentricity times the sinus of the argument of periastron
+  esinw_error                                           Standard error on esinw
+  ecosw                                                 Eccentricity times the cosinus of the argument of periastron
+  ecosw_error                                           Standard error on ecosw
+  mass_ratio                                            Mass ratio
+  mass_ratio_error                                      Standard error of Mass ratio
+  fill_factor_primary                                   Fill factor of primary
+  fill_factor_primary_error                             Standard error of Fill factor of primary
+  fill_factor_secondary                                 Fill factor of secondary
+  fill_factor_secondary_error                           Standard error of Fill factor of secondary
+  temperature_primary                      K            Effective temperature of primary
+  temperature_primary_error                K            Standard error of effective temperature of primary
+  temperature_secondary                    K            Effective temperature of secondary
+  temperature_secondary_error              K            Standard error of effective temperature of secondary
+  temperature_ratio                                     Ratio of the effective temperatures
+  temperature_ratio_error                               Standard error of the ratio of the effective temperatures
+  temperature_ratio_definition                          Code defining which fitting scenario did apply to the effective temperature
+  r_pole_sum                                            Sum of the polar radii of primary and secondary (in units of the semi-major axis)
+  r_l1_point_sum                                        L1-pointing radii of primary and secondary (in units of the semi-major axis)
+  r_sphere_sum                                          Sum of the radii of sphere having the same volume as the primary and secondary (in units o
+  eclipse_time_primary                     d            Time of mid-eclipse of the primary by the secondary
+  eclipse_time_secondary                   d            Time of mid-eclipse of the secondary by the primary
+  eclipse_duration_primary                 d            Duration of primary eclipse assuming spherical components
+  eclipse_duration_secondary               d            Duration of secondary eclipse assuming spherical components
+  g_luminosity_ratio                                    Ratio of the G-band luminosity of the secondary over the primary
+  g_rank                                                Rank of the G-band solution
+  bp_rank                                               Rank of the BP-band solution
+  rp_rank                                               Rank of the RP-band solution
+
+## gaiadr4.nss_two_body_orbit_supp
+  solution_id                                           Solution Identifier
+  source_id                                             Source Identifier
+  solution_type                                         NSS model adopted
+  original_solution_types                               Original types of the solutions before combination
+  subtype                                               NSS model sub-type
+  bit_index                                             boolean mask for the fields in the correlation matrix
+  obj_func_value                                        value of the objective function at the solution
+  gof                                                   goodness of fit in the Hipparcos sense
+  significance                                          The significance of the solution (i.e. how worth keeping a model is)
+  efficiency                                            Efficiency of the solution
+  bic                                                   Bayesian Information Criterion
+  flags                                                 Quality flag for the achieved NSS solution
+  correlations                                          Vector form of the upper triangle of the correlation matrix (column-major ordered)
+  astrometric_n_obs_al                                  Total astrometric CCD observations in AL considered
+  astrometric_n_good_obs_al                             Total astrometric CCD observations in AL actually used
+  ra                                       deg          Right ascension
+  ra_error                                 mas          Standard error of right ascension
+  dec                                      deg          Declination
+  dec_error                                mas          Standard error of declination
+  parallax                                 mas          Parallax
+  parallax_error                           mas          Standard error of parallax
+  pmra                                     mas.yr**-1   Proper motion in right ascension direction
+  pmra_error                               mas.yr**-1   Standard error of proper motion in right ascension direction
+  pmdec                                    mas.yr**-1   Proper motion in declination direction
+  pmdec_error                              mas.yr**-1   Standard error of proper motion in declination direction
+  period                                   d            Orbital Period
+  period_error                             d            Standard error of Orbital Period
+  t_periastron                             d            Periastron epoch
+  t_periastron_error                       d            Standard error of Periastron epoch
+  eccentricity                                          eccentricity
+  eccentricity_error                                    Standard error of eccentricity
+  inclination                              deg          Orbital inclination
+  inclination_error                        deg          Standard error of Orbital inclination
+  arg_periastron                           deg          Argument of periastron
+  arg_periastron_error                     deg          Standard error of Argument of periastron
+  pos_ascending_node                       deg          Position angle of the ascending node
+  pos_ascending_node_error                 deg          Standard error of the ascending node
+  semi_major_axis                          mas          Angular semi-major axis of the photocentre or of the variable component
+  semi_major_axis_error                    mas          Standard error of Angular semi-major axis of the photocentre or of the variable component
+  a_thiele_innes                           mas          Thiele-Innes element A
+  a_thiele_innes_error                     mas          Standard error of Thiele-Innes element A
+  b_thiele_innes                           mas          Thiele-Innes element B
+  b_thiele_innes_error                     mas          Standard error of Thiele-Innes element B
+  f_thiele_innes                           mas          Thiele-Innes element F
+  f_thiele_innes_error                     mas          Standard error of Thiele-Innes element F
+  g_thiele_innes                           mas          Thiele-Innes element G
+  g_thiele_innes_error                     mas          Standard error of Thiele-Innes element G
+  astrometric_jitter                       mas          Astrometric jitter term
+  astrometric_jitter_error                 mas          Astrometric jitter standard error
+  ref_flux_g                               k'electron'.s**-1 Reference flux in the G band
+  flux_factor_cms_vim                                   Fcms / Fg flux factor
+  flux_factor_cms_vim_error                             Standard error of reference flux factor
+  tuwe_uncertainty_rescaled                             Have the transit-binned uncertainties been multiplied by the TUWE?
+  tuwe                                                  Transit unit-weight error
+  rv_used                                               Availability and use of radial velocity
+  rv_used_in_astrometry                    km.s**-1     Assumed radial velocity of the source used in the astrometric solution
+  rv_n_obs_primary                                      Total number of radial velocities considered for the primary
+  rv_n_good_obs_primary                                 Total number of radial velocities actually used for the primary
+  rv_n_obs_secondary                                    Total number of radial velocities considered for the secondary in the case of SB2
+  rv_n_good_obs_secondary                               Total number of radial velocities actually used for the secondary in the case of SB2
+  center_of_mass_velocity                  km.s**-1     The velocity of the centre of mass
+  center_of_mass_velocity_error            km.s**-1     Standard error of the velocity of the centre of mass
+  semi_amplitude_primary                   km.s**-1     Semi-amplitude of the radial velocity curve for first component
+  semi_amplitude_primary_error             km.s**-1     Standard error of semi-amplitude of the primary
+  semi_amplitude_secondary                 km.s**-1     The semiamplitude of the radial velocity curve for second component
+  semi_amplitude_secondary_error           km.s**-1     Standard error of The semiamplitude of the radial velocity curve for second component
+  velocity_scan_angle_sine1                km.s**-1     Fitted sine value of the radial velocity scan angle model
+  velocity_scan_angle_sine1_error          km.s**-1     Standard error of fitted sine value of the RV scan angle model
+  velocity_scan_angle_cosine1              km.s**-1     Fitted cosine value of the radial velocity scan angle model
+  velocity_scan_angle_cosine1_error        km.s**-1     Standard error of fitted cosine value of the RV scan angle model
+  velocity_scan_angle_sine2                km.s**-1     Fitted sine value of the radial velocity double scan angle model
+  velocity_scan_angle_sine2_error          km.s**-1     Standard error of fitted sine value of the RV double scan angle model
+  velocity_scan_angle_cosine2              km.s**-1     Fitted cosine value of the radial velocity double scan angle model
+  velocity_scan_angle_cosine2_error        km.s**-1     Standard error of fitted cosine value of the RV double scan angle model
+  largest_gap_in_phase                                  The width of the largest gap in the phase
+  conf_spectro_period                                   The probability of the period for not being due to (gaussian white) noise.
+  f_statistics                                          An F-statistic between the solution chi-square and the variance of Vrads
+  mass_function                            solMass      The spectroscopic mass function of the SB1 solution
+  sb2_orth_corr_coeff                                   The orthogonal correlation coefficient V2 vs V1
+  n_sucessive_empty_bins                                The number of empty bins when splitting RV into bins
+  n_edge_observations                                   The number of observations at the edge
+  n_significant_periods                                 The number of significant peaks in the peridogram
+  highest_peaks_ratio                                   The ratio of two highest significant peaks in the peridogram
+  bootstrap_probability                                 Probability of the period being robust to a bootstrap procedure
+  phot_g_n_obs                                          Total number of G photometry measurements considered
+  phot_g_n_good_obs                                     Total number of G photometry measurements actually used
+  esinw                                                 Eccentricity times the sinus of the argument of periastron
+  esinw_error                                           Standard error on esinw
+  ecosw                                                 Eccentricity times the cosinus of the argument of periastron
+  ecosw_error                                           Standard error on ecosw
+  mass_ratio                                            Mass ratio
+  mass_ratio_error                                      Standard error of Mass ratio
+  fill_factor_primary                                   Fill factor of primary
+  fill_factor_primary_error                             Standard error of Fill factor of primary
+  fill_factor_secondary                                 Fill factor of secondary
+  fill_factor_secondary_error                           Standard error of Fill factor of secondary
+  temperature_primary                      K            Effective temperature of primary
+  temperature_primary_error                K            Standard error of effective temperature of primary
+  temperature_secondary                    K            Effective temperature of secondary
+  temperature_secondary_error              K            Standard error of effective temperature of secondary
+  temperature_ratio                                     Ratio of the effective temperatures
+  temperature_ratio_error                               Standard error of the ratio of the effective temperatures
+  temperature_ratio_definition                          Code defining which fitting scenario did apply to the effective temperature
+  r_pole_sum                                            Sum of the polar radii of primary and secondary (in units of the semi-major axis)
+  r_l1_point_sum                                        L1-pointing radii of primary and secondary (in units of the semi-major axis)
+  r_sphere_sum                                          Sum of the radii of sphere having the same volume as the primary and secondary (in units o
+  eclipse_time_primary                     d            Time of mid-eclipse of the primary by the secondary
+  eclipse_time_secondary                   d            Time of mid-eclipse of the secondary by the primary
+  eclipse_duration_primary                 d            Duration of primary eclipse assuming spherical components
+  eclipse_duration_secondary               d            Duration of secondary eclipse assuming spherical components
+  g_luminosity_ratio                                    Ratio of the G-band luminosity of the secondary over the primary
+  g_rank                                                Rank of the G-band solution
+  bp_rank                                               Rank of the BP-band solution
+  rp_rank                                               Rank of the RP-band solution
+
+## gaiadr4.nss_vim_fl
+  solution_id                                           Solution Identifier
+  source_id                                             Source Identifier
+  solution_type                                         NSS model adopted
+  correlations                                          Vector form of the upper triangle of the correlation matrix
+  obj_func_value                                        Value of the objective function at the solution
+  gof                                                   Goodness of fit in the Hipparcos sense
+  significance                                          The significance of the solution (i.e. how worth keeping a model is)
+  efficiency                                            Significance of the solution (i.e. how worth keeping a model is)
+  flags                                                 Quality flags for the achieved NSS solution
+  rv_used                                               Availability and use of radial velocity
+  astrometric_jitter                       mas          Uncorrelated astrometric jitter term
+  astrometric_n_obs_al                                  Total astrometric CCD observations in AL considered
+  astrometric_n_good_obs_al                             Total astrometric CCD observations in AL actually used
+  ra                                       deg          Right ascension
+  ra_error                                 mas          Standard error of right ascension
+  dec                                      deg          Declination
+  dec_error                                mas          Standard error of declination
+  parallax                                 mas          Parallax
+  parallax_error                           mas          Standard error of parallax
+  pmra                                     mas.yr**-1   Proper motion in right ascension direction
+  pmra_error                               mas.yr**-1   Standard error of proper motion in right ascension direction
+  pmdec                                    mas.yr**-1   Proper motion in declination direction
+  pmdec_error                              mas.yr**-1   Standard error of proper motion in declination direction
+  ref_flux_g                               'electron'.s**-1 Reference flux in the G band
+  vim_d_ra                                 mas          VIM coordinate offset in RA
+  vim_d_ra_error                           mas          Standard error of VIM coordinate offset in RA
+  vim_d_dec                                mas          VIM coordinate offset in DEC
+  vim_d_dec_error                          mas          Standard error of VIM coordinate offset in Dec
+  derivative_vim_d_ra                      mas.yr**-1   Time derivative of VIM coordinate offset in RA
+  derivative_vim_d_ra_error                mas.yr**-1   Standard error of Time derivative of VIM coordinate offset  in RA
+  derivative_vim_d_dec                     mas.yr**-1   Time derivative of VIM coordinate offset in DEC
+  derivative_vim_d_dec_error               mas.yr**-1   Standard error of Time derivative of VIM coordinate offset in DEC
+  tuwe                                                  Transit unit-weight error
+  tuwe_uncertainty_rescaled                             Have the transit-binned uncertainties been multiplied by the TUWE?
+
+## gaiadr4.vari_eclipsing_binary
+  solution_id                                           Solution Identifier
+  source_id                                             Unique source identifier
+  global_ranking                                        Number between 0 (worst) and 1 (best)
+  reference_time                           d            Reference time used for the geometric model fit
+  frequency                                d**-1        Frequency of geometric model of the eclipsing binary light curve
+  frequency_error                          d**-1        Uncertainty of frequency
+  geom_model_reference_level               mag          Magnitude reference level of geometric model
+  geom_model_reference_level_error         mag          Uncertainty on magnitude reference level of geometric model
+  geom_model_gaussian1_phase                            Phase of the Gaussian 1 component
+  geom_model_gaussian1_phase_error                      Uncertainty on phase of the Gaussian 1 component
+  geom_model_gaussian1_sigma                            Standard deviation [phase] of Gaussian 1 component
+  geom_model_gaussian1_sigma_error                      Uncertainty on standard deviation [phase] of Gaussian 1 component
+  geom_model_gaussian1_depth               mag          Magnitude depth of Gaussian 1 component
+  geom_model_gaussian1_depth_error         mag          Uncertainty on magnitude depth of Gaussian 1 component
+  geom_model_gaussian2_phase                            Phase of Gaussian 2 component
+  geom_model_gaussian2_phase_error                      Uncertainty on phase of Gaussian 2 component
+  geom_model_gaussian2_sigma                            Standard deviation [phase] of Gaussian 2 component
+  geom_model_gaussian2_sigma_error                      Uncertainty on standard deviation [phase] of Gaussian 2 component
+  geom_model_gaussian2_depth               mag          Magnitude depth of Gaussian2 component
+  geom_model_gaussian2_depth_error         mag          Uncertainty on magnitude depth of Gaussian2 component
+  geom_model_cosine_half_period_amplitude  mag          Amplitude of the cosine component with half the period of the geometric model
+  geom_model_cosine_half_period_amplitude_error mag          Uncertainty on amplitude of the cosine component
+  geom_model_cosine_half_period_phase                   Reference phase of the cosine component with half the period of the geometric model
+  geom_model_cosine_half_period_phase_error              Uncertainty on reference phase of the cosine component
+  model_type                                            Type of geometrical model of the light curve
+  num_model_parameters                                  Number of free parameters of the geometric model
+  reduced_chi2                                          Reduced Chi2 of the geometrical model fit
+  derived_primary_ecl_phase                             Primary eclipse: phase at geometrically deepest point
+  derived_primary_ecl_phase_error                       Primary eclipse: uncertainty on primary eclipse phase
+  derived_primary_ecl_duration                          Primary eclipse: duration [phase fraction]
+  derived_primary_ecl_duration_error                    Primary eclipse: uncertainty on duration of primary eclipse
+  derived_primary_ecl_depth                mag          Primary eclipse: depth
+  derived_primary_ecl_depth_error          mag          Primary eclipse: uncertainty on primary eclipse depth
+  derived_secondary_ecl_phase                           Secondary eclipse: phase at geometrically second deepest point
+  derived_secondary_ecl_phase_error                     Secondary eclipse: uncertainty on secondary eclipse phase
+  derived_secondary_ecl_duration                        Secondary eclipse: duration [phase fraction]
+  derived_secondary_ecl_duration_error                  Secondary eclipse: uncertainty on secondary eclipse duration
+  derived_secondary_ecl_depth              mag          Secondary eclipse: depth
+  derived_secondary_ecl_depth_error        mag          Secondary eclipse: uncertainty on secondary eclipse depth
+  frequency_rv_consistency_flag                         Flag if the frequency field is consistent with the dominant frequency found in radial velo
+  sample_classification                                 String-based sample classification
+  bp_usable                                             True when photometric BP time series seems usable for modelling
+  rp_usable                                             True when photometric RP time series seems usable for modelling
+  delta_global_ranking_bp_min_g                         BP-G global ranking difference of partial refitted model in BP
+  delta_global_ranking_rp_min_g                         RP-G global ranking difference of partial refitted model in RP
+  g_skewness                                            G-band skewness of the input data
+  g_signal_to_noise                                     G-band signal-to-noise estimate of the input data
+  g_median                                 mag          G-band median magnitude of the input data
+  g_num_obs                                             G-band number of observations of the input data
+  classification_score                                  Input classification score of classifier that was used to select eclipsing binaries to pro
+
+## gaiadr4.vari_summary
+  solution_id                                           Solution Identifier
+  source_id                                             Unique source identifier
+  num_selected_g_fov                                    Total number of G FOV transits selected for variability analysis
+  mean_obs_time_g_fov                      d            Mean observation time for G FoV transits
+  time_duration_g_fov                      d            Time duration of the time series for G FoV transits
+  min_mag_g_fov                            mag          Minimum G FoV magnitude
+  max_mag_g_fov                            mag          Maximum G FoV magnitude
+  mean_mag_g_fov                           mag          Mean G FoV magnitude
+  mean_flux_g_fov                          'electron'.s**-1 Mean G FoV flux
+  median_mag_g_fov                         mag          Median G FoV magnitude
+  median_flux_g_fov                        'electron'.s**-1 Median G FoV flux
+  range_mag_g_fov                          mag          Difference between the highest and lowest G FoV magnitudes
+  trimmed_range_mag_g_fov                  mag          Trimmed difference between the highest and lowest G FoV magnitudes
+  std_dev_mag_g_fov                        mag          Square root of the unweighted G FoV magnitude variance
+  std_dev_flux_g_fov                       'electron'.s**-1 Square root of the unweighted G FoV flux variance
+  skewness_mag_g_fov                                    Standardized unweighted G FoV magnitude skewness
+  skewness_flux_g_fov                                   Standardized unweighted G FoV flux skewness
+  kurtosis_mag_g_fov                                    Standardized unweighted G FoV magnitude kurtosis
+  kurtosis_flux_g_fov                                   Standardized unweighted G FoV flux kurtosis
+  mad_mag_g_fov                            mag          Median Absolute Deviation (MAD) for G FoV transits
+  abbe_mag_g_fov                                        Abbe value for G FoV transits
+  iqr_mag_g_fov                            mag          Interquartile range for G FoV transits
+  stetson_mag_g_fov                                     Stetson G FoV variability index
+  std_dev_over_rms_err_mag_g_fov                        Signal-to-Noise G FoV estimate
+  outlier_median_g_fov                                  Greatest absolute deviation from the G FoV median normalized by the error
+  num_selected_bp                                       Total number of BP observations selected for variability analysis
+  mean_obs_time_bp                         d            Mean observation time for BP observations
+  time_duration_bp                         d            Time duration of the BP time series
+  min_mag_bp                               mag          Minimum BP magnitude
+  max_mag_bp                               mag          Maximum BP magnitude
+  mean_mag_bp                              mag          Mean BP magnitude
+  mean_flux_bp                             'electron'.s**-1 Mean BP flux
+  median_mag_bp                            mag          Median BP magnitude
+  median_flux_bp                           'electron'.s**-1 Median BP flux
+  range_mag_bp                             mag          Difference between the highest and lowest BP magnitudes
+  trimmed_range_mag_bp                     mag          Trimmed difference between the highest and lowest BP magnitudes
+  std_dev_mag_bp                           mag          Square root of the unweighted BP magnitude variance
+  std_dev_flux_bp                          'electron'.s**-1 Square root of the unweighted BP flux variance
+  skewness_mag_bp                                       Standardized unweighted BP magnitude skewness
+  skewness_flux_bp                                      Standardized unweighted BP flux skewness
+  kurtosis_mag_bp                                       Standardized unweighted BP magnitude kurtosis
+  kurtosis_flux_bp                                      Standardized unweighted BP flux kurtosis
+  mad_mag_bp                               mag          Median Absolute Deviation (MAD) for BP observations
+  abbe_mag_bp                                           Abbe value for BP observations
+  iqr_mag_bp                               mag          Interquartile BP magnitude range
+  stetson_mag_bp                                        Stetson BP variability index
+  std_dev_over_rms_err_mag_bp                           Signal-to-Noise BP estimate
+  outlier_median_bp                                     Greatest absolute deviation from the BP median normalized by the error
+  num_selected_rp                                       Total number of RP observations selected for variability analysis
+  mean_obs_time_rp                         d            Mean observation time for RP observations
+  time_duration_rp                         d            Time duration of the RP time series
+  min_mag_rp                               mag          Minimum RP magnitude
+  max_mag_rp                               mag          Maximum RP magnitude
+  mean_mag_rp                              mag          Mean RP magnitude
+  mean_flux_rp                             'electron'.s**-1 Mean RP flux
+  median_mag_rp                            mag          Median RP magnitude
+  median_flux_rp                           'electron'.s**-1 Median RP flux
+  range_mag_rp                             mag          Difference between the highest and lowest RP magnitudes
+  trimmed_range_mag_rp                     mag          Trimmed difference between the highest and lowest RP magnitudes
+  std_dev_mag_rp                           mag          Square root of the unweighted RP magnitude variance
+  std_dev_flux_rp                          'electron'.s**-1 Square root of the unweighted RP flux variance
+  skewness_mag_rp                                       Standardized unweighted RP magnitude skewness
+  skewness_flux_rp                                      Standardized unweighted RP flux skewness
+  kurtosis_mag_rp                                       Standardized unweighted RP magnitude kurtosis
+  kurtosis_flux_rp                                      Standardized unweighted RP flux kurtosis
+  mad_mag_rp                               mag          Median Absolute Deviation (MAD) for RP observations
+  abbe_mag_rp                                           Abbe value for RP observations
+  iqr_mag_rp                               mag          Interquartile RP magnitude range
+  stetson_mag_rp                                        Stetson RP variability index
+  std_dev_over_rms_err_mag_rp                           Signal-to-Noise RP estimate
+  outlier_median_rp                                     Greatest absolute deviation from the RP median normalized by the error
+  num_selected_grvs                                     Total number of Grvs transits selected for variability analysis
+  mean_obs_time_grvs                       d            Mean observation time for Grvs transits
+  time_duration_grvs                       d            Time duration of the time series for Grvs transits
+  min_mag_grvs                             mag          Minimum Grvs magnitude
+  max_mag_grvs                             mag          Maximum Grvs magnitude
+  mean_mag_grvs                            mag          Mean Grvs magnitude
+  median_mag_grvs                          mag          Median Grvs magnitude
+  range_mag_grvs                           mag          Difference between the highest and lowest Grvs magnitudes
+  trimmed_range_mag_grvs                   mag          Trimmed difference between the highest and lowest Grvs magnitudes
+  std_dev_mag_grvs                         mag          Square root of the unweighted Grvs magnitude variance
+  skewness_mag_grvs                                     Standardized unweighted Grvs magnitude skewness
+  kurtosis_mag_grvs                                     Standardized unweighted Grvs magnitude kurtosis
+  mad_mag_grvs                             mag          Median Absolute Deviation (MAD) for Grvs transits
+  abbe_mag_grvs                                         Abbe value for Grvs transits
+  iqr_mag_grvs                             mag          Interquartile range for Grvs transits
+  stetson_mag_grvs                                      Stetson Grvs variability index
+  std_dev_over_rms_err_mag_grvs                         Signal-to-Noise Grvs estimate
+  outlier_median_grvs                                   Greatest absolute deviation from the Grvs median normalized by the error
+  num_selected_gccd                                     Total number of G CCD selected for variability analysis
+  mean_obs_time_gccd                       d            Mean observation time for G CCD
+  time_duration_gccd                       d            Time duration of the time series for G CCD
+  min_mag_gccd                             mag          Minimum G CCD magnitude
+  max_mag_gccd                             mag          Maximum G CCD magnitude
+  mean_mag_gccd                            mag          Mean G CCD magnitude
+  median_mag_gccd                          mag          Median G CCD magnitude
+  range_mag_gccd                           mag          Difference between the highest and lowest G CCD magnitudes
+  trimmed_range_mag_gccd                   mag          Trimmed difference between the highest and lowest G CCD magnitudes
+  std_dev_mag_gccd                         mag          Square root of the unweighted G CCD magnitude variance
+  skewness_mag_gccd                                     Standardized unweighted G CCD magnitude skewness
+  kurtosis_mag_gccd                                     Standardized unweighted G CCD magnitude kurtosis
+  mad_mag_gccd                             mag          Median Absolute Deviation (MAD) for G CCD
+  abbe_mag_gccd                                         Abbe value for G CCD
+  iqr_mag_gccd                             mag          Interquartile range for G CCD
+  std_dev_over_rms_err_mag_gccd                         Signal-to-Noise G CCD estimate
+  outlier_median_gccd                                   Greatest absolute deviation from the G CCD median normalized by the error
+  stetson_mag_g_bp                                      Two-band (G FoV and BP) Stetson variability index
+  stetson_mag_g_rp                                      Two-band (G FoV and RP) Stetson variability index
+  stetson_mag_bp_rp                                     Two-band (BP and RP) Stetson variability index
+  pearson_mag_g_bp                                      Pearson correlation coefficient between G FoV and BP time series
+  pearson_mag_g_rp                                      Pearson correlation coefficient between G FoV and RP time series
+  pearson_mag_bp_rp                                     Pearson correlation coefficient between BP and RP time series
+  spearman_g_bp                                         Spearman rank correlation coefficient between G and BP time series
+  spearman_g_rp                                         Spearman rank correlation coefficient between G and RP time series
+  spearman_bp_rp                                        Spearman rank correlation coefficient between BP and RP time series
+  in_vari_classifier_result                             Source is present in the variability table of classifier results
+  in_vari_classifier_feature                            Source is present in the variability table of classifier features
+  in_vari_gvd_classifier_feature                        Source is present in the variability table of GVD classifier features
+  in_vari_unsupervised                                  Source is present in the variability table of unsupervised classification
+  in_vari_rrlyrae                                       Source is present in the variability table of RR Lyrae stars
+  in_vari_cepheid                                       Source is present in the variability table of Cepheids
+  in_vari_planetary_transit                             Source is present in the variability table of planetary transits
+  in_vari_short_timescale                               Source is present in the variability table of short timescales
+  in_vari_long_period_variable                          Source is present in the variability table of long-period variables
+  in_vari_eclipsing_binary                              Source is present in the variability table of eclipsing binaries
+  in_vari_rotation_modulation                           Source is present in the variability table of rotation modulation
+  in_vari_flaring_star                                  Source is present in the variability table of flaring stars
+  in_vari_pms_oscillator                                Source is present in the variability table of pre-main-sequence oscillators
+  in_vari_agn                                           Source is present in the variability table of AGNs
+  in_vari_yso                                           Source is present in the variability table of young stellar objects
+  in_vari_microlensing                                  Source is present in the variability table of microlensing
+  in_vari_compact_companion                             Source is present in the variability table of compact companions
