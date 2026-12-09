@@ -72,5 +72,8 @@ THIRD_LIGHT = {"G": 0.0, "TESS": 0.0}   # TESS pixels are big: check contaminati
 # this sigma (hard bounds fit.L3_RANGE). PDCSAP is crowding-corrected, so l3 ~ 0;
 # widen this only for a known, uncorrected contaminant.
 THIRD_LIGHT_PRIOR_SIGMA = 0.05
+# Model outlying epoch RVs (free fraction f_out_rv, see ebfit/fit.py) instead
+# of letting a few wild Gaia RVs inflate the RV jitter and so K1, K2 errors.
+RV_OUTLIERS = True
 
 MCMC = dict(nsteps=10000, burn=3000, thin=10, nwalkers=None)   # ~15-30 min per system on a laptop

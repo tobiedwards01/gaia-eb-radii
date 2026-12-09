@@ -114,6 +114,16 @@ def rv_curve(fitter, p, path, label=""):
                 label=f"Gaia labels swapped ({sw.sum()})")
     axr.errorbar(ph, a1 - v1, e1, fmt="o", ms=4, color="C0")
     axr.errorbar(ph, a2 - v2, e2, fmt="s", ms=4, color="C1")
+    if fitter.rv_outliers:   # measurements more likely outliers than not
+        po = fitter.rv_outlier_probability(p)
+        o1 = np.where(sw, po[:, 1], po[:, 0]) > 0.5      # relabelled like a1, a2
+        o2 = np.where(sw, po[:, 0], po[:, 1]) > 0.5
+        n = o1.sum() + o2.sum()
+        if n:
+            kw = dict(ls="none", marker="o", ms=12, mfc="none", mec="red", mew=1.5)
+            ax.plot(np.r_[ph[o1], ph[o2]], np.r_[a1[o1], a2[o2]],
+                    label=f"likely outlier ({n})", **kw)
+            axr.plot(np.r_[ph[o1], ph[o2]], np.r_[(a1 - v1)[o1], (a2 - v2)[o2]], **kw)
     axr.axhline(0, color="0.4")
     ax.set_ylabel("RV [km/s]")
     axr.set_ylabel("O - C")

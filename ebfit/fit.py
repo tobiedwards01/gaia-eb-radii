@@ -8,6 +8,8 @@ Free parameters (names used everywhere in the outputs):
     J_<band>                   surface-brightness ratio in each photometric band
     norm_<set>, lnjit_<set>    flux normalisation and log jitter per data set
     K1, K2, gamma, lnjit_rv    RV semi-amplitudes, systemic velocity [km/s]
+    f_out_rv                   fraction of RV measurements that are outliers
+                               (only with EBFitter.rv_outliers, the default)
 
 Limb darkening and third light are held fixed per band (see config.py) unless
 freed per band: l3_<band> (Gaussian prior, see L3_RANGE), q1_<band>, q2_<band>
@@ -37,6 +39,19 @@ from . import model
 # up to 90% deep.
 L3_RANGE = (-0.1, 0.9)
 L3_PRIOR_SIGMA = 0.05
+
+# RV outliers (Hogg, Bovy & Lang 2010): each RV measurement (rv1 and rv2
+# separately) comes from the orbit with probability 1 - f_out_rv, or from a
+# broad outlier distribution with probability f_out_rv. The outlier density
+# must not depend on the orbit parameters: one centred on gamma with a width
+# proportional to K1 + K2 rewards a larger K for every wild RV (MAP K biased
+# up by ~1.5 km/s for K ~ 25 km/s, and by tens of km/s once outliers lie a few
+# hundred km/s out). So it is a Gaussian fixed by the data alone (see
+# EBFitter.rv_outlier_distribution). Uniform prior on f_out_rv in
+# [0, F_OUT_RV_MAX): the orbit must describe the bulk of the data, otherwise
+# the jitter grows instead.
+F_OUT_RV_MAX = 0.3
+RV_OUTLIER_SIGMA_MIN = 50.0   # km/s, floor on the outlier distribution's width
 
 def kipping_to_quadratic(q1, q2):
     """Kipping (2013): uniform q1, q2 in [0,1] map onto all physical (u1, u2)."""
@@ -80,6 +95,8 @@ class EBFitter:
     bands: dict                         # band -> BandSettings
     gaussian_priors: dict = field(default_factory=dict)   # name -> (mu, sigma)
     rv_allow_swaps: bool = True   # Gaia sometimes swaps the two stars' RV labels
+    rv_outliers: bool = True      # mixture model for outlying RV measurements (f_out_rv)
+    rv_outlier_sigma: float | None = None   # km/s; None: from the data (see below)
 
     def __post_init__(self):
         names = ["P", "t0", "secosw", "sesinw", "cosi", "rsum", "k"]
@@ -93,6 +110,8 @@ class EBFitter:
         names += ["K1", "K2", "gamma"]
         if self.rv is not None:
             names += ["lnjit_rv"]
+            if self.rv_outliers:
+                names += ["f_out_rv"]
         self.names = names
         self.idx = {n: i for i, n in enumerate(names)}
         if self.rv is None and not {"K1", "K2"} <= set(self.gaussian_priors):
@@ -144,6 +163,8 @@ class EBFitter:
                 return -np.inf
             if n[:3] in ("q1_", "q2_") and not 0 < v < 1:
                 return -np.inf
+        if "f_out_rv" in p and not 0 <= p["f_out_rv"] < F_OUT_RV_MAX:
+            return -np.inf
         lp = 0.0
         for b, s in self.bands.items():
             if s.fit_l3 and f"l3_{b}" in p:
@@ -168,31 +189,82 @@ class EBFitter:
     @staticmethod
     def _gauss_each(resid, err, lnjit):
         var = err**2 + np.exp(2 * lnjit)
-        out = -0.5 * (resid**2 / var + np.log(2 * np.pi * var))
-        return np.where(np.isfinite(out), out, 0.0)      # missing RV -> no information
+        return -0.5 * (resid**2 / var + np.log(2 * np.pi * var))
+
+    def rv_outlier_distribution(self):
+        """(centre, sigma) [km/s] of the Gaussian outlier distribution, fixed by
+        the data, not the parameters: the median of all epoch RVs and their
+        full range (both stars, outliers included; at least
+        RV_OUTLIER_SIGMA_MIN), unless rv_outlier_sigma is given. Every RV then
+        lies within ~1 sigma of the centre, so the density is nearly flat over
+        the data, like a uniform distribution over the observed range."""
+        v = np.r_[self.rv.rv1, self.rv.rv2]
+        v = v[np.isfinite(v)]
+        centre = float(np.median(v)) if v.size else 0.0
+        if self.rv_outlier_sigma is not None:
+            return centre, float(self.rv_outlier_sigma)
+        return centre, max(float(np.ptp(v)) if v.size else 0.0, RV_OUTLIER_SIGMA_MIN)
+
+    def _rv_terms(self, p):
+        """Log densities of each RV measurement, shape (n_epochs, 2) for
+        (rv1, rv2) as Gaia labels them: `same` with those labels, `swap` with
+        the two stars exchanged, each already mixed with the outlier
+        distribution if rv_outliers, and `lout`, the outlier part alone
+        (log f + log O; -inf without rv_outliers). NaN where the RV is missing."""
+        rv = self.rv
+        v1, v2 = self.model_rv(p, rv.t)
+        j = p["lnjit_rv"]
+        obs, err = np.c_[rv.rv1, rv.rv2], np.c_[rv.err1, rv.err2]
+        same = self._gauss_each(obs - np.c_[v1, v2], err, j)
+        swap = self._gauss_each(obs - np.c_[v2, v1], err, j)
+        if not self.rv_outliers:
+            return same, swap, np.where(np.isnan(same), np.nan, -np.inf)
+        f = p["f_out_rv"]
+        centre, sig = self.rv_outlier_distribution()
+        lout = self._gauss_each(obs - centre, np.sqrt(err**2 + sig**2), -np.inf)
+        lout = lout + (np.log(f) if f > 0 else -np.inf)
+        lgood = np.log1p(-f)
+        with np.errstate(invalid="ignore"):     # missing RVs stay NaN
+            return np.logaddexp(lgood + same, lout), np.logaddexp(lgood + swap, lout), lout
+
+    @staticmethod
+    def _epoch_sum(x):
+        return np.sum(np.where(np.isfinite(x), x, 0.0), axis=1)   # missing RV -> no information
 
     def rv_log_likelihood(self, p):
         """Per epoch, either the labels are right or the two stars are swapped.
         With rv_allow_swaps the epoch likelihood is the equal-weight mixture of
         both; away from conjunction one term dominates, so a swapped epoch costs
-        nothing but log 2 instead of wrecking K1 and K2."""
-        rv = self.rv
-        v1, v2 = self.model_rv(p, rv.t)
-        j = p["lnjit_rv"]
-        same = self._gauss_each(rv.rv1 - v1, rv.err1, j) + self._gauss_each(rv.rv2 - v2, rv.err2, j)
+        nothing but log 2 instead of wrecking K1 and K2. With rv_outliers each
+        measurement's density is itself a mixture of the orbit N and the broad
+        outlier distribution O, so that one star's bad RV neither inflates the
+        jitter nor decides the labelling:
+            L_epoch = 1/2 prod_c [(1-f) N(rv_c | v_c ) + f O(rv_c)]
+                    + 1/2 prod_c [(1-f) N(rv_c | v_c') + f O(rv_c)]
+        (c' the other star; c runs over the non-missing RVs)."""
+        same, swap, _ = self._rv_terms(p)
+        same, swap = self._epoch_sum(same), self._epoch_sum(swap)
         if not self.rv_allow_swaps:
             return float(np.sum(same))
-        swap = self._gauss_each(rv.rv1 - v2, rv.err1, j) + self._gauss_each(rv.rv2 - v1, rv.err2, j)
         return float(np.sum(np.logaddexp(same, swap) - np.log(2)))
 
     def rv_swap_probability(self, p):
         """Posterior probability, per epoch, that the Gaia labels are swapped."""
-        rv = self.rv
-        v1, v2 = self.model_rv(p, rv.t)
-        j = p["lnjit_rv"]
-        same = self._gauss_each(rv.rv1 - v1, rv.err1, j) + self._gauss_each(rv.rv2 - v2, rv.err2, j)
-        swap = self._gauss_each(rv.rv1 - v2, rv.err1, j) + self._gauss_each(rv.rv2 - v1, rv.err2, j)
-        return 1 / (1 + np.exp(np.clip(same - swap, -700, 700)))
+        same, swap, _ = self._rv_terms(p)
+        d = self._epoch_sum(same) - self._epoch_sum(swap)
+        return 1 / (1 + np.exp(np.clip(d, -700, 700)))
+
+    def rv_outlier_probability(self, p):
+        """Posterior probability that each RV measurement is an outlier,
+        marginalised over the labelling (if rv_allow_swaps); shape
+        (n_epochs, 2) for (rv1, rv2) as Gaia labels them. NaN where the RV is
+        missing, 0 without rv_outliers."""
+        same, swap, lout = self._rv_terms(p)
+        q = np.nan_to_num(np.exp(lout - same))
+        if self.rv_allow_swaps:
+            ps = self.rv_swap_probability(p)[:, None]
+            q = (1 - ps) * q + ps * np.nan_to_num(np.exp(lout - swap))
+        return np.where(np.isnan(same), np.nan, q)
 
     def log_prob(self, theta):
         p = self.unpack(theta)
@@ -234,7 +306,8 @@ class EBFitter:
     def default_scales(self):
         """Initial walker scatter for each parameter."""
         sc = {"P": 1e-6, "t0": 1e-4, "secosw": 1e-3, "sesinw": 1e-3, "cosi": 1e-3,
-              "rsum": 1e-3, "k": 1e-3, "K1": 0.1, "K2": 0.1, "gamma": 0.1}
+              "rsum": 1e-3, "k": 1e-3, "K1": 0.1, "K2": 0.1, "gamma": 0.1,
+              "f_out_rv": 0.005}
         return np.array([sc.get(n, 1e-3) for n in self.names])
 
     def sample(self, theta0, nwalkers=None, nsteps=5000, progress=True, seed=42,

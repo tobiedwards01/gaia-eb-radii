@@ -18,7 +18,7 @@ def _rv_fitter(rv1, rv2, t, allow):
 def test_swapped_labels_do_not_change_swap_tolerant_likelihood():
     t = np.linspace(0, 10, 30)
     p = dict(P=2.0, t0=0.3, secosw=0.0, sesinw=0.0, K1=80.0, K2=100.0, gamma=5.0, lnjit_rv=-5.0,
-             cosi=0.0, rsum=0.1, k=1.0)
+             f_out_rv=0.0, cosi=0.0, rsum=0.1, k=1.0)
     v1, v2 = model.radial_velocities(t, 2.0, 0.3, 0.0, 0.0, 80, 100, 5)
     sw = np.arange(len(t)) % 4 == 0
     a, b = np.where(sw, v2, v1), np.where(sw, v1, v2)
@@ -31,7 +31,7 @@ def test_swapped_labels_do_not_change_swap_tolerant_likelihood():
 def test_missing_secondary_rv_is_ignored():
     t = np.linspace(0, 10, 10)
     p = dict(P=2.0, t0=0.3, secosw=0.0, sesinw=0.0, K1=80.0, K2=100.0, gamma=5.0, lnjit_rv=-5.0,
-             cosi=0.0, rsum=0.1, k=1.0)
+             f_out_rv=0.0, cosi=0.0, rsum=0.1, k=1.0)
     v1, v2 = model.radial_velocities(t, 2.0, 0.3, 0.0, 0.0, 80, 100, 5)
     v2 = v2.copy()
     v2[3] = np.nan
@@ -102,7 +102,7 @@ def test_sampler_runs_with_worker_pool():
     fitter = pipeline.make_fitter(phot, rv, config)
     guess = dict(P=P, t0=t0, secosw=0.0, sesinw=0.0, cosi=np.cos(np.radians(88)), rsum=0.19,
                  k=0.9, J_G=0.8, norm_g=1.0, lnjit_g=-8.0, K1=80.0, K2=90.0, gamma=5.0,
-                 lnjit_rv=-3.0)
+                 lnjit_rv=-3.0, f_out_rv=0.02)
     theta0 = fitter.initial_vector({k: v for k, v in guess.items() if k in fitter.names})
     s = fitter.sample(theta0, nwalkers=2 * len(theta0) + 2, nsteps=5, progress=False,
                       processes=2)
@@ -464,9 +464,183 @@ def test_map_fit_with_mask_check_redoes_masks_once(capsys):
 def test_swap_summary_only_when_swaps_allowed():
     t = np.linspace(0, 10, 30)
     p = dict(P=2.0, t0=0.3, secosw=0.0, sesinw=0.0, K1=80.0, K2=100.0, gamma=5.0, lnjit_rv=-5.0,
-             cosi=0.0, rsum=0.1, k=1.0)
+             f_out_rv=0.0, cosi=0.0, rsum=0.1, k=1.0)
     v1, v2 = model.radial_velocities(t, 2.0, 0.3, 0.0, 0.0, 80, 100, 5)
     sw = np.arange(len(t)) % 4 == 0
     a, b = np.where(sw, v2, v1), np.where(sw, v1, v2)
     assert pipeline.rv_swap_summary(_rv_fitter(a, b, t, True), p)["rv_epochs_swapped"] == sw.sum()
     assert pipeline.rv_swap_summary(_rv_fitter(a, b, t, False), p) == {}
+
+
+# ---------------------------------------------------------------- RV outliers
+def _rv_outlier_data(seed=0, outliers=True, n=30, sig=3.0, K1=80.0, K2=90.0, nout=None,
+                     mode="orbit", off=100.0, swapfrac=0.3):
+    """n epochs of an e = 0.1 orbit, sigma 3 km/s, a fraction swapfrac of the
+    epochs with swapped Gaia labels and (if outliers) nout RVs (default 10%)
+    bad: moved by +-off km/s (mode "orbit") or put off..2 off km/s either side
+    of gamma (mode "wild"). Returns the fitter, the fixed orbit parameters,
+    which RVs are outliers and which epochs are swapped."""
+    rng = np.random.default_rng(seed)
+    P, t0, e, w, gamma = 2.0, 0.3, 0.1, 1.0, 5.0
+    t = np.sort(rng.uniform(0, 40, n))
+    v1, v2 = model.radial_velocities(t, P, t0, e, w, K1, K2, gamma)
+    r = np.c_[v1, v2] + sig * rng.standard_normal((n, 2))
+    bad = np.zeros((n, 2), bool)
+    nout = (n // 5 if outliers else 0) if nout is None else nout
+    if nout:
+        bad.flat[rng.choice(2 * n, nout, replace=False)] = True
+        if mode == "orbit":
+            r[bad] += rng.choice([-off, off], nout)
+        else:
+            r[bad] = gamma + rng.choice([-1, 1], nout) * rng.uniform(off, 2 * off, nout)
+    sw = rng.random(n) < swapfrac
+    r[sw], bad[sw] = r[sw, ::-1], bad[sw, ::-1]
+    rv = pd.DataFrame(dict(time_btjd=t, rv1=r[:, 0], rv1_err=sig, rv2=r[:, 1], rv2_err=sig))
+    phot = {"g": pd.DataFrame(dict(time_btjd=np.linspace(0, 10, 50), flux=1.0, flux_err=1e-3,
+                                   band="G"))}
+    base = dict(P=P, t0=t0, secosw=np.sqrt(e) * np.cos(w), sesinw=np.sqrt(e) * np.sin(w),
+                cosi=0.0, rsum=0.1, k=1.0, J_G=1.0, norm_g=1.0, lnjit_g=-8.0)
+    return pipeline.make_fitter(phot, rv, config), base, bad, sw
+
+
+def _fit_rv_only(f, base, x0=(75.0, 85.0, 0.0, 0.0, 0.05)):
+    """MAP of K1, K2, gamma, lnjit_rv (and f_out_rv) with the orbit shape fixed."""
+    from scipy.optimize import minimize
+    names = ["K1", "K2", "gamma", "lnjit_rv"] + (["f_out_rv"] if f.rv_outliers else [])
+
+    def nlp(x):
+        p = {**base, **dict(zip(names, x))}
+        lp = f.log_prior(p)
+        return -(lp + f.rv_log_likelihood(p)) if np.isfinite(lp) else 1e25
+
+    x = np.array(x0[:len(names)], float)
+    for _ in range(4):
+        x = minimize(nlp, x, method="Powell").x
+    return {**base, **dict(zip(names, x))}
+
+
+def test_rv_outlier_mixture_recovers_orbit_despite_wild_rvs():
+    import dataclasses
+    f, base, bad, _ = _rv_outlier_data()
+    assert f.rv_outliers and "f_out_rv" in f.names
+    p = _fit_rv_only(f, base)
+    # sigma(K) ~ 3 km/s * sqrt(2 / 27) ~ 0.8 km/s
+    assert p["K1"] == pytest.approx(80, abs=2.0) and p["K2"] == pytest.approx(90, abs=2.0)
+    assert np.exp(p["lnjit_rv"]) < 2.0 and 0.03 < p["f_out_rv"] < 0.2
+    assert np.array_equal(f.rv_outlier_probability(p) > 0.5, bad)
+    # without the outlier model the six wild RVs blow up the jitter
+    old = _fit_rv_only(dataclasses.replace(f, rv_outliers=False), base)
+    assert np.exp(old["lnjit_rv"]) > 15
+
+
+@pytest.mark.parametrize("K1, K2, n, nout, mode, off", [
+    (25.0, 30.0, 12, 3, "wild", 300.0),    # small K, outliers 300-600 km/s from gamma
+    (25.0, 30.0, 12, 3, "wild", 150.0),
+    (40.0, 45.0, 10, 2, "wild", 500.0),
+    (80.0, 90.0, 8, 2, "orbit", 100.0),    # few epochs
+])
+@pytest.mark.parametrize("seed", range(3))
+def test_rv_outliers_do_not_bias_k(K1, K2, n, nout, mode, off, seed):
+    """The mixture fit to contaminated RVs equals the plain fit to the clean
+    ones: an outlier density that depends on K (e.g. width ~ K1 + K2) would
+    pull K up, by tens of km/s for outliers far beyond K1 + K2."""
+    import dataclasses
+    f, base, bad, _ = _rv_outlier_data(seed, n=n, K1=K1, K2=K2, nout=nout, mode=mode, off=off)
+    x0 = (0.95 * K1, 0.95 * K2, 5.0, 0.0, 0.05)
+    mix = _fit_rv_only(f, base, x0)
+    clean_rv = dataclasses.replace(f.rv, rv1=np.where(bad[:, 0], np.nan, f.rv.rv1),
+                                   rv2=np.where(bad[:, 1], np.nan, f.rv.rv2))
+    ref = _fit_rv_only(dataclasses.replace(f, rv=clean_rv, rv_outliers=False), base, x0)
+    for k in ("K1", "K2", "gamma"):
+        assert mix[k] == pytest.approx(ref[k], abs=0.05)
+    assert np.array_equal(f.rv_outlier_probability(mix) > 0.5, bad)
+
+
+@pytest.mark.parametrize("n, nout, swapfrac, seeds", [
+    (10, 2, 0.5, [*range(25), 94]),     # seed 94: a label flip in the refit used to
+    (30, 6, 0.3, range(25)),            # collapse ecosw_err to ~1e-10 (also 15, 22)
+])
+def test_initial_guess_ecosw_err_calibrated_with_outliers_and_swaps(n, nout, swapfrac, seeds):
+    pulls = []
+    for seed in seeds:
+        f, _, bad, _ = _rv_outlier_data(seed, n=n, nout=nout, swapfrac=swapfrac)
+        g = pipeline.initial_guess(f, 2.0, t0=0.3, n_random=1)
+        assert g["ecosw_err"] > 1e-4, seed
+        ecosw = g["secosw"] * np.hypot(g["secosw"], g["sesinw"])
+        pulls.append((ecosw - 0.1 * np.cos(1.0)) / g["ecosw_err"])
+    pulls = np.array(pulls)
+    robust_sd = 1.4826 * np.median(np.abs(pulls - np.median(pulls)))
+    assert 0.5 < robust_sd < 2.0 and np.mean(np.abs(pulls) > 4) <= 0.05
+
+
+def test_rv_outliers_change_nothing_without_outliers():
+    import dataclasses
+    f, base, _, _ = _rv_outlier_data(seed=1, outliers=False)
+    new, old = _fit_rv_only(f, base), _fit_rv_only(dataclasses.replace(f, rv_outliers=False), base)
+    assert new["f_out_rv"] < 0.01
+    for k in ("K1", "K2", "gamma"):     # << sigma ~ 0.8 km/s
+        assert new[k] == pytest.approx(old[k], abs=0.05)
+    assert not np.any(f.rv_outlier_probability(new) > 0.5)
+
+
+def test_rv_outlier_bookkeeping_missing_rvs_and_pickling():
+    import dataclasses
+    import pickle
+    f, base, bad, swapped = _rv_outlier_data()
+    r2 = f.rv.rv2.copy()
+    r2[3] = np.nan
+    f.rv = dataclasses.replace(f.rv, rv2=r2)
+    bad[3, 1] = False
+    p = {**base, "K1": 80.0, "K2": 90.0, "gamma": 5.0, "lnjit_rv": -5.0, "f_out_rv": 0.1}
+    off = dataclasses.replace(f, rv_outliers=False)
+    assert np.isfinite(f.rv_log_likelihood(p))
+    po = f.rv_outlier_probability(p)
+    assert po.shape == (30, 2) and np.isnan(po[3, 1]) and np.isfinite(po).sum() == 59
+    assert np.array_equal(po > 0.5, bad)
+    assert np.all(off.rv_outlier_probability(p)[np.isfinite(po)] == 0)
+    s = pipeline.rv_outlier_summary(f, p)
+    assert s == dict(rv_points_outliers=int(bad.sum()), rv_points=59)
+    assert pipeline.rv_outlier_summary(off, p) == {}
+    # f = 0 is exactly the old likelihood; swap probabilities stay meaningful
+    p0 = {**p, "f_out_rv": 0.0}
+    assert f.rv_log_likelihood(p0) == off.rv_log_likelihood(p0)
+    v1, v2 = f.model_rv(p, f.rv.t)
+    clear = np.abs(v1 - v2) > 30          # away from conjunction the labelling is clear,
+    assert np.array_equal((f.rv_swap_probability(p) > 0.5)[clear], swapped[clear])
+    assert bad[clear].sum() >= 4          # also at epochs where one of the two RVs is bad
+    assert not f.log_prior({**p, "f_out_rv": -0.01}) > -np.inf
+    assert not f.log_prior({**p, "f_out_rv": 0.31}) > -np.inf
+    g = pickle.loads(pickle.dumps(f))     # the spawn pool ships the fitter to workers
+    assert g.rv_outliers and g.rv_log_likelihood(p) == f.rv_log_likelihood(p)
+
+
+def test_initial_guess_rv_prefit_robust_to_outliers():
+    t = np.linspace(0, 10, 300)
+    P, t0, e, w = 2.0, 0.3, 0.1, 1.0
+    fl = model.light_curve(t, P, t0, e, w, np.radians(88), 0.1, 0.09, 0.8)
+    f, _, bad, _ = _rv_outlier_data()
+    phot = {"g": pd.DataFrame(dict(time_btjd=t, flux=fl, flux_err=1e-3, band="G"))}
+    rv = pd.DataFrame(dict(time_btjd=f.rv.t, rv1=f.rv.rv1, rv1_err=3.0, rv2=f.rv.rv2, rv2_err=3.0))
+    fitter = pipeline.make_fitter(phot, rv, config)
+    g = pipeline.initial_guess(fitter, P, t0=t0, n_random=10)
+    assert g["K1"] == pytest.approx(80, abs=2.5) and g["K2"] == pytest.approx(90, abs=2.5)
+    assert g["f_out_rv"] == pytest.approx(bad.mean(), abs=0.03)
+    assert 0 < g["ecosw_err"] < 0.02
+    assert np.isfinite(fitter.log_prob(fitter.initial_vector(g)))
+
+
+def test_rv_plot_marks_outliers(tmp_path, monkeypatch):
+    from ebfit import plots
+    f, base, bad, _ = _rv_outlier_data()
+    p = {**base, "K1": 80.0, "K2": 90.0, "gamma": 5.0, "lnjit_rv": -5.0, "f_out_rv": 0.1}
+    labels = []
+    orig = plots.plt.Axes.legend
+
+    def spy(ax, *a, **k):
+        labels.extend(h.get_label() for h in ax.get_legend_handles_labels()[0])
+        return orig(ax, *a, **k)
+
+    monkeypatch.setattr(plots.plt.Axes, "legend", spy)
+    plots.rv_curve(f, p, tmp_path / "rv.png")
+    assert (tmp_path / "rv.png").exists()
+    assert f"likely outlier ({bad.sum()})" in labels

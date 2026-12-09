@@ -30,7 +30,8 @@ def make_fitter(phot_frames: dict, rv_frame: pd.DataFrame | None, cfg, priors=No
             ld1, ld2, cfg.THIRD_LIGHT.get(p.band, 0.0), fit_l3=p.band in fit_l3,
             fit_ld=p.band in fit_ld,
             l3_sigma=getattr(cfg, "THIRD_LIGHT_PRIOR_SIGMA", fit.L3_PRIOR_SIGMA))
-    return fit.EBFitter(phot, rv, bands, priors or {})
+    return fit.EBFitter(phot, rv, bands, priors or {},
+                        rv_outliers=getattr(cfg, "RV_OUTLIERS", True))
 
 
 def _shift_t0_to_middle(t0, P, fitter):
@@ -80,35 +81,54 @@ def initial_guess(fitter: fit.EBFitter, P, t0=None, e=0.0, omega_deg=90.0,
         rv = fitter.rv
         if K1 is None:
             g["gamma"] = np.nanmedian(np.r_[rv.rv1, rv.rv2])
-            g["K1"] = 0.5 * np.ptp(rv.rv1[np.isfinite(rv.rv1)])
-            g["K2"] = 0.5 * np.ptp(rv.rv2[np.isfinite(rv.rv2)])
+            g["K1"] = 0.5 * np.ptp(np.nanpercentile(rv.rv1, [5, 95]))   # not set by outliers
+            g["K2"] = 0.5 * np.ptp(np.nanpercentile(rv.rv2, [5, 95]))
 
         def unpack(x):   # -> secosw, sesinw, K1, K2, gamma
             return (*_sqrt_e_params(ecosw, x[0]), *x[1:]) if ecosw is not None else tuple(x)
 
-        def resid(x):
+        obs = np.isfinite(np.c_[rv.rv1, rv.rv2]).ravel()
+        keep = np.ones(obs.sum(), bool)     # RVs used; outliers dropped after the robust pass
+        labels = None                       # per-epoch swap flags, frozen for the plain refit
+
+        def rho(z):   # per-epoch labelling cost in which one wild RV can't dominate
+            return np.nansum(np.log1p((z / 5) ** 2), 1)
+
+        def resid(x, which=False):
             x = unpack(x)
             ecc = x[0] ** 2 + x[1] ** 2
             if ecc >= 0.9:
-                return np.full(np.isfinite(rv.rv1).sum() + np.isfinite(rv.rv2).sum(), 1e3)
+                return np.full(keep.sum(), 1e3)
             v1, v2 = model.radial_velocities(rv.t, P, t0, ecc, np.arctan2(x[1], x[0]), *x[2:])
             same = np.c_[(rv.rv1 - v1) / rv.err1, (rv.rv2 - v2) / rv.err2]
+            use_swap = np.zeros(len(rv.t), bool)
             if fitter.rv_allow_swaps:   # per epoch, use whichever labelling fits better
                 swap = np.c_[(rv.rv1 - v2) / rv.err1, (rv.rv2 - v1) / rv.err2]
-                use_swap = np.nansum(swap**2, 1) < np.nansum(same**2, 1)
+                use_swap = rho(swap) < rho(same) if labels is None else labels
                 same = np.where(use_swap[:, None], swap, same)
-            r = same.ravel()
-            return r[np.isfinite(r)]
+            return use_swap if which else same.ravel()[obs][keep]
 
         if ecosw is None:
             starts = ([g["secosw"], g["sesinw"]], [0.0, 0.0], [0.3, 0.3], [-0.3, 0.3])
         else:
             starts = ([np.sqrt(e) * g["sesinw"]], [0.0], [0.1], [-0.1])
         best = None
-        for x0e in starts:
-            sol = least_squares(resid, [*x0e, g["K1"], g["K2"], g["gamma"]])
+        for x0e in starts:   # robust pass: a few wild RVs must not pull the orbit
+            sol = least_squares(resid, [*x0e, g["K1"], g["K2"], g["gamma"]],
+                                loss="soft_l1", f_scale=3.0)
             if best is None or sol.cost < best.cost:
                 best = sol
+        # then drop > 5 robust sigma (min 3 sigma_err) and refit plainly, with each
+        # epoch's labelling frozen: re-choosing it as the parameters move makes
+        # chi^2 discontinuous, and a flip inside a finite-difference step ruins
+        # the Jacobian and so ecosw_err
+        r = resid(best.x)
+        labels = resid(best.x, which=True)
+        keep = np.abs(r) <= 5 * max(1.4826 * np.median(np.abs(r)), 3.0 / 5)
+        if keep.sum() > len(best.x) + 2:
+            best = least_squares(resid, best.x)
+        else:
+            keep[:] = True
         x = unpack(best.x)
         g.update(secosw=x[0], sesinw=x[1], K1=abs(x[2]), K2=abs(x[3]), gamma=x[4])
         if ecosw is None:   # linearised error on e cos(omega) = sqrt(e) secosw
@@ -120,6 +140,8 @@ def initial_guess(fitter: fit.EBFitter, P, t0=None, e=0.0, omega_deg=90.0,
             grad = np.array([se + sc**2 / se, sc * ss / se]) if se > 1e-9 else np.zeros(2)
             g["ecosw_err"] = float(np.sqrt(max(grad @ cov[:2, :2] @ grad, 0.0)))
         g["lnjit_rv"] = np.log(0.1 * np.nanmedian(np.r_[rv.err1, rv.err2]))
+        if fitter.rv_outliers:   # fraction of RVs the robust pre-fit dropped
+            g["f_out_rv"] = float(np.clip(np.mean(~keep), 0.01, 0.5 * fit.F_OUT_RV_MAX))
     elif ecosw is not None:
         g["secosw"], g["sesinw"] = _sqrt_e_params(ecosw, np.sqrt(e) * g["sesinw"])
 
@@ -563,6 +585,18 @@ def rv_swap_summary(fitter, p):
     return dict(rv_epochs_swapped=int(np.sum(ps > 0.5)), rv_epochs=int(len(ps)))
 
 
+def rv_outlier_summary(fitter, p):
+    """Number of RV measurements (rv1 and rv2 counted separately) more likely
+    outliers than not; empty unless the fit modelled outliers."""
+    if fitter.rv is None or not fitter.rv_outliers:
+        return {}
+    po = fitter.rv_outlier_probability(p)
+    n = int(np.sum(po > 0.5))
+    print(f"  RV outliers (p > 0.5): {n} of {int(np.isfinite(po).sum())} measurements "
+          f"(f_out_rv = {p['f_out_rv']:.3f})")
+    return dict(rv_points_outliers=n, rv_points=int(np.isfinite(po).sum()))
+
+
 def run(fitter, guess, outdir: Path, mcmc: dict, label="", theta_map=None):
     """MAP fit (skipped if theta_map is given), then MCMC (skipped if
     mcmc['nsteps'] == 0), then plots + summary."""
@@ -593,6 +627,7 @@ def run(fitter, guess, outdir: Path, mcmc: dict, label="", theta_map=None):
                    fitted=fit.summarise({n: flat[:, i] for n, i in fitter.idx.items()}),
                    derived=fit.summarise(der))
     summary.update(rv_swap_summary(fitter, p_med))
+    summary.update(rv_outlier_summary(fitter, p_med))
     (outdir / "summary.json").write_text(json.dumps(summary, indent=2))
     np.savez_compressed(outdir / "chain.npz", flat=flat, names=np.array(fitter.names),
                         **{f"derived_{k}": v for k, v in der.items()})
