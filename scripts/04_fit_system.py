@@ -4,7 +4,9 @@
     python scripts/04_fit_system.py --id 1234567890123 --no-tess --nsteps 3000
 
 Results go to results/<source_id>/: summary.json, chain.npz, light-curve, RV
-and corner plots. Check the plots before trusting any number.
+and corner plots. Check the plots before trusting any number. The MCMC errors
+on the radii are formal ones; scripts/06_sector_jackknife.py gives realistic
+ones from the scatter between groups of TESS sectors.
 """
 
 import argparse
@@ -16,13 +18,14 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import config  # noqa: E402
-from ebfit import pipeline, tess_io  # noqa: E402
+from ebfit import ld, pipeline, tess_io  # noqa: E402
 
 DETREND_INFLATE = 2.5   # TESS out-of-eclipse = beyond 2.5 x (r1 + r2) of conjunction
-TRIM_INFLATE = 2.0      # keep all points within 2 x (r1 + r2) of conjunction
+TRIM_INFLATE = 2.0      # keep all points within 2 x (r1 + r2) of conjunction; this is
+                        # also the eclipse-window size for the local baselines
 
 
-def main():
+def make_parser():
     ap = argparse.ArgumentParser()
     ap.add_argument("--id", type=int, required=True)
     ap.add_argument("--no-tess", action="store_true")
@@ -37,8 +40,32 @@ def main():
     ap.add_argument("--map-only", action="store_true",
                     help="stop after the best fit (minutes, not hours): check the plots first")
     ap.add_argument("--no-refine-period", action="store_true")
-    args = ap.parse_args()
+    ap.add_argument("--ld-law", choices=["quad", "power2"], default=config.LD_LAW,
+                    help="limb-darkening law (power2: coefficients from Claret & Southworth "
+                         "2022/2023 at each star's Teff and log g)")
+    ap.add_argument("--ld-prior", nargs="*", default=list(config.LD_PRIOR_BANDS),
+                    help="bands whose power-2 LD is fitted per star with Gaussian priors "
+                         "(config.LD_PRIOR_SIGMA) on the theoretical values; other bands keep "
+                         "them fixed. Give no bands to fix all")
+    ap.add_argument("--teff", type=float, default=None,
+                    help="system Teff [K] for the LD tables (default: from Gaia BP-RP)")
+    ap.add_argument("--no-j-per-set", action="store_true",
+                    help="one surface-brightness ratio per band instead of per TESS sector")
+    ap.add_argument("--l3-per-set", nargs="*", default=list(config.L3_PER_SET_BANDS),
+                    help="bands with third light per data set (TESS: per sector), Gaussian "
+                         "prior of width config.L3_SET_PRIOR_SIGMA around the band value")
+    ap.add_argument("--baseline-deg", type=int, default=config.BASELINE_DEG,
+                    help="degree of the per-eclipse baseline polynomial fitted (by linear least "
+                         "squares) to the raw TESS flux around each eclipse; 0: fit the "
+                         "detrended flux instead (the old way)")
+    return ap
 
+
+def prepare(args):
+    """Everything up to and including the MAP fit: data, priors, period,
+    starting guess, limb darkening, eclipse windows, MAP fit with the mask
+    check and the LD-centre refresh. Also used by 06_sector_jackknife.py.
+    Returns dict(fitter, guess, theta_map, extra, out, label, sid)."""
     sid = args.id
     row = pd.read_csv(config.DATA / "targets.csv").set_index("source_id").loc[sid]
 
@@ -54,8 +81,13 @@ def main():
     rv = pd.read_csv(rv_path) if rv_path.exists() else None
     tess_path = config.EPOCHS / f"{sid}_tess.csv"
     use_tess = tess_path.exists() and not args.no_tess
-    if use_tess:
-        phot["tess"] = pd.read_csv(tess_path)
+    if use_tess:   # exposure time per sector (median time step) for the model smearing
+        phot["tess"] = pipeline.add_exposure_times(pd.read_csv(tess_path))
+        cad = phot["tess"].groupby("sector").exptime_s.first() if "sector" in phot["tess"] else \
+            phot["tess"].exptime_s.iloc[:1]
+        print("  TESS exposure times [s] per sector: " + ", ".join(
+            f"{v:.0f}" for v in sorted(set(np.round(cad.dropna().to_numpy())))) +
+            " (model averaged over the exposure, see config.EXPOSURE_*)")
 
     # ------------------------------------------------------------------ priors
     priors = {}
@@ -89,6 +121,13 @@ def main():
         return {k: d.iloc[:: max(1, len(d) // n)] for k, d in frames.items()}
 
 
+    # band settings beyond the config defaults; the power-2 LD values are filled
+    # in from the starting guess's log g below and refreshed from the MAP
+    # solution (the random-search guesses use the config's quadratic LD)
+    band_opts = {"TESS": dict(j_per_set=not args.no_j_per_set, baseline_deg=args.baseline_deg)}
+    for b in args.l3_per_set:
+        band_opts.setdefault(b, {})["l3_per_set"] = True
+
     def guess_for(frames, **kw):
         f = pipeline.make_fitter(subsample(frames), rv, config, priors, args.fit_l3, args.fit_ld)
         return pipeline.initial_guess(f, **kw)
@@ -119,17 +158,38 @@ def main():
             out["tess"] = pd.concat(parts).dropna(subset=["flux"])   # detrend flags unbridgeable points as NaN
         return out
 
+    dropped, window_counts = [], {}
+    windowed = use_tess and args.baseline_deg > 0
+
     def build(g_mask, g_start):
-        """Detrend + trim with masks from g_mask; fitter and starting vector."""
-        frames = pipeline.trim_photometry(detrended(g_mask), g_mask, inflate=TRIM_INFLATE)
-        f = pipeline.make_fitter(frames, rv, config, priors, args.fit_l3, args.fit_ld)
-        return f, {k: v for k, v in g_start.items() if k in f.names}
+        """TESS split into one set per sector: only the eclipse windows (masks
+        from g_mask), raw flux with a local baseline in each, unless
+        --baseline-deg 0 (then detrended and trimmed). Fitter and starting dict."""
+        if windowed:   # no detrending needed: out-of-window points are not fitted
+            frames = pipeline.trim_photometry({k: v for k, v in phot.items() if k != "tess"},
+                                              g_mask, inflate=TRIM_INFLATE)
+            sets, drop = pipeline.eclipse_window_sets(raw_tess, g_mask, inflate=TRIM_INFLATE)
+            dropped[:] = drop
+            window_counts.clear()
+            window_counts.update(pipeline.window_type_counts(sets))
+            pipeline.warn_missing_eclipse_types(window_counts, j_per_set=not args.no_j_per_set,
+                                                l3_per_set="TESS" in args.l3_per_set)
+            frames.update(sets)
+        else:
+            frames = pipeline.trim_photometry(detrended(g_mask), g_mask, inflate=TRIM_INFLATE)
+            if use_tess:
+                frames.update(pipeline.split_sectors(frames.pop("tess")))
+        f = pipeline.make_fitter(frames, rv, config, priors, args.fit_l3, args.fit_ld,
+                                 band_options=band_opts)
+        return f, pipeline.fill_guess(f, g_start)
 
     def masks_missed(p_fit, g_mask):
+        """(misses of the detrending mask, of the trimming / eclipse-window mask);
+        with eclipse windows nothing is detrended, so only the second counts."""
         if not use_tess:
             return 0, 0
         t = raw_tess.time_btjd.to_numpy()
-        return (pipeline.eclipse_mask_check(t, p_fit, g_mask, DETREND_INFLATE),
+        return (0 if windowed else pipeline.eclipse_mask_check(t, p_fit, g_mask, DETREND_INFLATE),
                 pipeline.eclipse_mask_check(t, p_fit, g_mask, TRIM_INFLATE))
 
     g_mask = guess
@@ -141,18 +201,79 @@ def main():
                           K1=guess["K1"], K2=guess["K2"], gamma=guess["gamma"], ecosw=ecosw)
         g_mask = {**guess, "P": g_mask["P"], "t0": g_mask["t0"], "secosw": g_mask["secosw"],
                   "sesinw": g_mask["sesinw"], "rsum": max(guess["rsum"], g_mask["rsum"])}
+
+    extra = {}
+    atm, meth = config.LD_TABLE["atmosphere"], config.LD_TABLE["method"]
+    teff = None
+    if args.ld_law == "power2":   # theoretical LD at each star's Teff, and log g from the
+                                  # starting guess (refreshed from the MAP solution below)
+        teff = args.teff or ld.teff_from_bp_rp(float(row.bp_rp))
+        bands = sorted({df.band.iloc[0] for df in phot.values()})
+        try:   # Teff / log g off the grid are clamped (with a WARNING), not fatal
+            coeffs, info = pipeline.ld_prior_centres(guess, bands, teff, atm, meth)
+        except ValueError as err:   # e.g. a band without tables
+            sys.exit(f"Limb darkening: {err}. Use --ld-law quad, or leave that band out.")
+        print(f"  power-2 LD for Teff {info['teff1']:.0f} / {info['teff2']:.0f} K (system "
+              f"{teff:.0f} K{' from BP-RP' if not args.teff else ''}), log g "
+              f"{info['logg1']:.2f} / {info['logg2']:.2f}:")
+        for b in bands:
+            fl = ("per star with priors" if b in args.ld_prior else
+                  "shared, free" if b in args.fit_ld else "fixed")
+            print(f"    {b}: star 1 c={coeffs[b][0][0]:.4f} alpha={coeffs[b][0][1]:.4f}, star 2 "
+                  f"c={coeffs[b][1][0]:.4f} alpha={coeffs[b][1][1]:.4f} ({fl})")
+            o = band_opts.setdefault(b, {})
+            o.update(ld_law="power2", ld1=coeffs[b][0], ld2=coeffs[b][1])
+            if b in args.ld_prior:
+                o.update(fit_ld="per_star", ld_prior_sigma=tuple(config.LD_PRIOR_SIGMA))
+        extra["limb_darkening"] = dict(initial=info)
+    elif args.ld_prior:
+        print("  NOTE: theoretical LD priors exist for the power-2 law only; --ld-prior ignored "
+              "with --ld-law quad (config.LIMB_DARKENING placeholders are used).")
     # MAP fit, then check that every eclipse of the MAP solution lies inside the
     # detrending and trimming masks; if not, redo both around the MAP solution once
     fitter, guess, theta_map, _ = pipeline.map_fit_with_mask_check(build, g_mask, guess,
                                                                    masks_missed)
-    if args.map_only:
-        args.nsteps = 0
+    if args.ld_law == "power2":
+        # the LD centres above used the starting guess's log g, J: recompute them
+        # at the MAP solution and refit once if any moved by > LD_REFRESH_SIGMA
+        updated, shifts, info_map = pipeline.refresh_ld_centres(
+            fitter, fitter.unpack(theta_map), teff, config.LD_PRIOR_SIGMA, atm, meth,
+            threshold=config.LD_REFRESH_SIGMA)
+        if updated:
+            for b in shifts:
+                band_opts.setdefault(b, {}).update(ld1=fitter.bands[b].ld1, ld2=fitter.bands[b].ld2)
+            theta_map = fitter.optimise(theta_map)   # LD does not move the eclipses: same masks
+        extra["limb_darkening"].update(at_map=info_map, refit=bool(updated),
+                                       shifts_sigma={b: [dict(star=st, h1=d1, h2=d2)
+                                                         for st, d1, d2 in v]
+                                                     for b, v in shifts.items()})
+        extra["ld_table_clamped"] = bool(extra["limb_darkening"]["initial"]["clamped"]
+                                         or info_map.get("clamped", False))
 
     out = config.RESULTS / str(sid)
-    summary = pipeline.run(fitter, guess, out,
+    extra["dropped_eclipses"] = [dict(sector=s, kind=k, t_conj=t, n_before=a, n_after=b)
+                                 for s, k, t, a, b in dropped]
+    if windowed:
+        extra["eclipse_windows"] = dict(window_counts)
+    extra["options"] = dict(ld_law=args.ld_law, ld_prior=args.ld_prior, baseline_deg=args.baseline_deg,
+                            j_per_set=not args.no_j_per_set, l3_per_set=args.l3_per_set,
+                            fit_l3=args.fit_l3, fit_ld=args.fit_ld,
+                            marginalise_baselines_mcmc=bool(windowed and config.MARGINALISE_BASELINES_MCMC))
+    return dict(fitter=fitter, guess=guess, theta_map=theta_map, extra=extra, out=out,
+                label=f"Gaia {sid}", sid=sid)
+
+
+def main():
+    args = make_parser().parse_args()
+    ctx = prepare(args)
+    if args.map_only:
+        args.nsteps = 0
+    fitter, out = ctx["fitter"], ctx["out"]
+    summary = pipeline.run(fitter, ctx["guess"], out,
                            dict(nsteps=args.nsteps, burn=args.burn, thin=config.MCMC["thin"],
                                 nwalkers=config.MCMC["nwalkers"]),
-                           label=f"Gaia {sid}", theta_map=theta_map)
+                           label=ctx["label"], theta_map=ctx["theta_map"], extra=ctx["extra"],
+                           marginalise_baselines=config.MARGINALISE_BASELINES_MCMC)
 
     print("\nAbsolute parameters:")
     for k in ("M1", "M2", "R1", "R2", "logg1", "logg2", "inc_deg", "e", "a"):

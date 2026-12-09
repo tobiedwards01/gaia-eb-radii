@@ -60,14 +60,61 @@ SAMPLE = dict(
 )
 
 # ---------------------------------------------------------------- fitting
-# Quadratic limb darkening (u1, u2) per band for (primary, secondary).
-# PLACEHOLDERS: replace with values interpolated from Claret tables for each
-# star's Teff/logg once you have first-pass parameters (see README).
+# Limb-darkening law. "power2" (default): coefficients interpolated in the
+# Claret & Southworth (2022, 2023) tables (ebfit/data, see ebfit/ld.py) at each
+# star's Teff (from Gaia BP-RP and the surface-brightness ratio) and log g:
+# first from the starting guess (RV pre-fit + random search), then
+# recomputed at the MAP solution, and the MAP refitted once if any value
+# moved by more than LD_REFRESH_SIGMA prior widths. Teff / log g outside the
+# tables are clamped to the nearest grid point with a WARNING (recorded in
+# summary.json). Fixed, or for the bands in LD_PRIOR_BANDS fitted per star
+# with Gaussian priors of widths LD_PRIOR_SIGMA on Maxted's (2018) h1, h2
+# (box 0 < h1 < 1, 0 < h2 < 1.5). "quad" uses LIMB_DARKENING below.
+LD_LAW = "power2"
+LD_TABLE = dict(atmosphere="PHOENIX-COND", method="M1")   # M dwarfs need PHOENIX (>= 2300 K)
+LD_PRIOR_BANDS = ("TESS",)
+# Prior widths on (h1, h2): a choice, wide enough to cover the spread between
+# model atmospheres (PHOENIX M1/M2, ATLAS: ~0.01 in h1, ~0.02 in h2 for M
+# dwarfs) and the offsets of tabulated from empirical values (Maxted 2018, 2023).
+LD_PRIOR_SIGMA = (0.02, 0.05)
+LD_REFRESH_SIGMA = 0.25
+# Quadratic limb darkening (u1, u2) per band for (primary, secondary), used
+# with LD_LAW = "quad" (and for the random-search starting guesses).
+# PLACEHOLDERS: no quadratic tables are bundled.
 LIMB_DARKENING = {
     "G":    ((0.55, 0.20), (0.60, 0.18)),
     "TESS": ((0.40, 0.25), (0.45, 0.22)),
 }
 THIRD_LIGHT = {"G": 0.0, "TESS": 0.0}   # TESS pixels are big: check contamination
+# Per-data-set photometric parameters (TESS: one set per sector). Spots change
+# the surface-brightness ratio from sector to sector (J_<set>), and the
+# crowding correction differs between sectors (l3_<set>, Gaussian prior of
+# width L3_SET_PRIOR_SIGMA around the band value).
+J_PER_SET = {"TESS": True}
+L3_PER_SET_BANDS = ()
+L3_PER_SET = {}
+L3_SET_PRIOR_SIGMA = 0.02
+# Degree of the local baseline polynomial fitted (by linear least squares,
+# inside the likelihood) to the raw TESS flux around each eclipse; 0: fit the
+# detrended flux instead. Only the eclipse windows are fitted (the model has
+# no out-of-eclipse variation, so points outside them carry no radius
+# information).
+BASELINE_DEG = 2
+# The MCMC samples the posterior marginalised over those baseline
+# coefficients (exact Gaussian integral, flat priors); the MAP fit profiles them.
+MARGINALISE_BASELINES_MCMC = True
+# Exposure-time smearing: the light-curve model is averaged over each exposure
+# (TESS: the cadence, from the median time step per sector) with
+# EXPOSURE_SUBSAMPLES_PER_120S sub-samples per 120 s (at least 2), and not at
+# all for exposures up to EXPOSURE_UNSMEARED_MAX_S (TESS 20-s data, Gaia).
+# Without it, 2-min data bias r1, r2 by ~+0.06%.
+EXPOSURE_SUBSAMPLES_PER_120S = 5
+EXPOSURE_UNSMEARED_MAX_S = 20.0
+# scripts/06_sector_jackknife.py: TESS sectors are grouped by observing season
+# (split at gaps longer than JACKKNIFE_GAP_DAYS) if that gives 3-8 groups,
+# else into JACKKNIFE_GROUPS contiguous groups.
+JACKKNIFE_GAP_DAYS = 75.0
+JACKKNIFE_GROUPS = 4
 # Bands freed with --fit-l3 get a Gaussian prior on l3: mean THIRD_LIGHT[band],
 # this sigma (hard bounds fit.L3_RANGE). PDCSAP is crowding-corrected, so l3 ~ 0;
 # widen this only for a known, uncorrected contaminant.

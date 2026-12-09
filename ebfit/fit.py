@@ -5,15 +5,48 @@ Free parameters (names used everywhere in the outputs):
     secosw, sesinw             sqrt(e) cos(omega), sqrt(e) sin(omega)
     cosi                       cos(inclination)
     rsum, k                    r1 + r2 and r2 / r1 (fractional radii)
-    J_<band>                   surface-brightness ratio in each photometric band
+    J_<band>                   surface-brightness ratio in each photometric band,
+      or J_<set>               one per data set (BandSettings.j_per_set: spots
+                               change the ratio from one TESS sector to the next)
     norm_<set>, lnjit_<set>    flux normalisation and log jitter per data set
+                               (no norm_<set> for sets with eclipse windows:
+                               there the normalisation is profiled, see below)
     K1, K2, gamma, lnjit_rv    RV semi-amplitudes, systemic velocity [km/s]
     f_out_rv                   fraction of RV measurements that are outliers
                                (only with EBFitter.rv_outliers, the default)
 
-Limb darkening and third light are held fixed per band (see config.py) unless
-freed per band: l3_<band> (Gaussian prior, see L3_RANGE), q1_<band>, q2_<band>
-(Kipping 2013).
+Optional, per band (BandSettings):
+    l3_<band>                  free third light (fit_l3; Gaussian prior, see L3_RANGE)
+    l3_<set>                   third light per data set (l3_per_set; Gaussian
+                               prior of width l3_set_sigma around the band value,
+                               fixed or l3_<band>): crowding corrections differ
+                               between sectors
+    limb darkening (fit_ld), law ld_law = "quad" or "power2":
+      shared by both stars:    q1_<band>, q2_<band> (quad, Kipping 2013) or
+                               h1_<band>, h2_<band> (power-2, Maxted 2018)
+      per star ("per_star"):   u1a_, u2a_, u1b_, u2b_<band> (quad, star a = primary)
+                               or h1a_, h2a_, h1b_, h2b_<band> (power-2)
+      with Gaussian priors of widths ld_prior_sigma around ld1, ld2 (e.g. from
+      ebfit.ld: theoretical tables) if given. h1, h2 live in the box
+      0 < h1 < 1, 0 < h2 < H2_MAX, which maps onto valid laws (c > 0, alpha > 0).
+
+Exposure time: each PhotSet has an exposure time texp and a number of
+sub-samples nsub; with nsub > 1 the eclipse model is averaged over the
+exposure (model.eclipse_losses_integrated), e.g. 5 sub-samples for TESS 2-min
+data (unsmeared, r1 and r2 come out ~0.05% too large).
+
+Eclipse windows (variable projection): a photometric set may carry, per point,
+the index of the eclipse window it falls in (PhotSet.win, -1 outside). In each
+window the model is multiplied by a polynomial in time (degree
+BandSettings.baseline_deg) whose coefficients are solved by weighted linear
+least squares at every likelihood call, so the eclipses can be fitted on raw
+(undetrended) flux with a local baseline per eclipse. Points outside windows
+(pipeline.eclipse_window_sets no longer produces any) would get one profiled
+constant (the normalisation) and share the set's jitter. The baselines are profiled
+(maximised), not sampled: the MCMC then explores the profile posterior of the
+other parameters, which for ~100+ points per window and 2-3 coefficients is
+practically the marginal one. EBFitter.marginalise_baselines adds the exact
+Gaussian marginalisation term (flat priors on the coefficients) instead.
 """
 
 from __future__ import annotations
@@ -23,8 +56,9 @@ import os
 from dataclasses import dataclass, field
 
 import numpy as np
-from scipy.optimize import minimize
+from scipy.optimize import least_squares, minimize, minimize_scalar
 
+from . import ld as ldmod
 from . import model
 
 # Free third light (fraction of the binary's flux) has a Gaussian prior
@@ -39,6 +73,7 @@ from . import model
 # up to 90% deep.
 L3_RANGE = (-0.1, 0.9)
 L3_PRIOR_SIGMA = 0.05
+L3_SET_PRIOR_SIGMA = 0.02   # per-set l3 around the band value (sector-to-sector crowding)
 
 # RV outliers (Hogg, Bovy & Lang 2010): each RV measurement (rv1 and rv2
 # separately) comes from the orbit with probability 1 - f_out_rv, or from a
@@ -53,19 +88,47 @@ L3_PRIOR_SIGMA = 0.05
 F_OUT_RV_MAX = 0.3
 RV_OUTLIER_SIGMA_MIN = 50.0   # km/s, floor on the outlier distribution's width
 
+E_MAX = 0.9
+
+# Power-2 limb darkening is fitted as Maxted's (2018) h1 = I(1/2), h2 = I(1/2) - I(0)
+# in the box 0 < h1 < 1, 0 < h2 < H2_MAX. Inside it c = 1 - h1 + h2 > h2 > 0 and
+# alpha = log2(c / h2) > 0 (power2_valid checks this explicitly). h2 < h1 is NOT
+# imposed: the Claret & Southworth (2023) PHOENIX values have c > 1 (I(0) < 0)
+# below Teff ~ 3250 K, i.e. h2 > h1 is allowed there. An upper bound of 1 on h2
+# came close to the tabulated values of the coolest stars.
+H2_MAX = 1.5
+
+
+def power2_valid(c, alpha):
+    """True for a usable power-2 law: finite c > 0 and alpha > 0."""
+    return bool(np.isfinite(c) and np.isfinite(alpha) and c > 0 and alpha > 0)
+
+
 def kipping_to_quadratic(q1, q2):
     """Kipping (2013): uniform q1, q2 in [0,1] map onto all physical (u1, u2)."""
     sq = np.sqrt(q1)
     return 2 * sq * q2, sq * (1 - 2 * q2)
 
 
+def quadratic_to_kipping(u1, u2):
+    return (u1 + u2) ** 2, u1 / (2 * (u1 + u2))
+
+
 @dataclass
 class PhotSet:
     name: str            # e.g. "gaia_G" or "tess_s14"
-    band: str            # e.g. "G" or "TESS"; sets sharing a band share J, LD, l3
+    band: str            # e.g. "G" or "TESS"; sets sharing a band share LD (and J, l3 unless per set)
     t: np.ndarray        # BTJD
     flux: np.ndarray     # relative flux (any normalisation)
     err: np.ndarray
+    win: np.ndarray | None = None    # eclipse-window index per point, -1 outside (see module doc)
+    xwin: np.ndarray | None = None   # (t - window centre) / window half-width, for the baseline
+    texp: float = 0.0    # exposure (integration) time [d]; the model is averaged over it
+    nsub: int = 1        # sub-samples per exposure (1: instantaneous model, e.g. Gaia, TESS 20 s)
+
+    @property
+    def windowed(self):
+        return self.win is not None and bool(np.any(self.win >= 0))
 
 
 @dataclass
@@ -79,13 +142,57 @@ class RVSet:
 
 @dataclass
 class BandSettings:
-    ld1: tuple = (0.5, 0.2)
+    ld1: tuple = (0.5, 0.2)  # coefficients of ld_law for star 1 (fixed, or prior centre)
     ld2: tuple = (0.5, 0.2)
     l3: float = 0.0          # fixed value, or the prior centre if fit_l3
     fit_l3: bool = False     # if True, third light is a free parameter l3_<band>
     l3_sigma: float = L3_PRIOR_SIGMA   # width of the Gaussian prior on l3_<band>
-    fit_ld: bool = False     # if True, quadratic LD (shared by both stars) is free:
-                             # Kipping (2013) q1_<band>, q2_<band>, each in [0, 1]
+    fit_ld: bool | str = False   # False; True or "shared": one law for both stars;
+                                 # "per_star": each star its own coefficients
+    ld_law: str = "quad"         # "quad" (u1, u2) or "power2" (c, alpha)
+    ld_prior_sigma: tuple | None = None   # Gaussian prior widths on the fitted LD
+                                 # coefficients: (u1, u2) for quad (per star), (h1, h2)
+                                 # for power2, centred on ld1/ld2. None: uniform
+    j_per_set: bool = False      # surface-brightness ratio J_<set> per data set
+                                 # (if the band has more than one set; else J_<band>)
+    l3_per_set: bool = False     # third light l3_<set> per data set
+    l3_set_sigma: float = L3_SET_PRIOR_SIGMA
+    baseline_deg: int = 2        # polynomial degree of the eclipse-window baselines
+
+    def __post_init__(self):
+        if self.fit_ld is True:
+            self.fit_ld = "shared"
+        if self.fit_ld not in (False, "shared", "per_star"):
+            raise ValueError(f"fit_ld must be False, True, 'shared' or 'per_star', not {self.fit_ld!r}")
+        if self.ld_law not in model.LD_LAWS:
+            raise ValueError(f"ld_law must be one of {model.LD_LAWS}")
+
+    def ld_names(self, band):
+        """Names of the free limb-darkening parameters of this band."""
+        if not self.fit_ld:
+            return []
+        if self.fit_ld == "shared":
+            return [f"q1_{band}", f"q2_{band}"] if self.ld_law == "quad" else [f"h1_{band}", f"h2_{band}"]
+        c = ("u1", "u2") if self.ld_law == "quad" else ("h1", "h2")
+        return [f"{c[0]}a_{band}", f"{c[1]}a_{band}", f"{c[0]}b_{band}", f"{c[1]}b_{band}"]
+
+    def ld_prior_space(self, ld):
+        """Native coefficients -> the space the priors live in ((u1, u2) or (h1, h2))."""
+        return tuple(ld) if self.ld_law == "quad" else ldmod.power2_to_h(*ld)
+
+    def ld_start(self, band):
+        """Starting values of the free LD parameters, from ld1, ld2."""
+        if not self.fit_ld:
+            return {}
+        names = self.ld_names(band)
+        if self.fit_ld == "shared":
+            mid = 0.5 * (np.asarray(self.ld1, float) + np.asarray(self.ld2, float))
+            v = (quadratic_to_kipping(*mid) if self.ld_law == "quad"
+                 else ldmod.power2_to_h(*mid))
+            v = np.clip(v, 0.01, 0.99)
+        else:
+            v = [*self.ld_prior_space(self.ld1), *self.ld_prior_space(self.ld2)]
+        return {n: float(x) for n, x in zip(names, v)}
 
 
 @dataclass
@@ -97,26 +204,77 @@ class EBFitter:
     rv_allow_swaps: bool = True   # Gaia sometimes swaps the two stars' RV labels
     rv_outliers: bool = True      # mixture model for outlying RV measurements (f_out_rv)
     rv_outlier_sigma: float | None = None   # km/s; None: from the data (see below)
+    marginalise_baselines: bool = False     # add -1/2 log det of each baseline's normal matrix
 
     def __post_init__(self):
+        bands = sorted({p.band for p in self.phot})
+        self.bands_present = bands
         names = ["P", "t0", "secosw", "sesinw", "cosi", "rsum", "k"]
-        names += [f"J_{b}" for b in sorted({p.band for p in self.phot})]
-        names += [f"l3_{b}" for b in sorted({p.band for p in self.phot}) if self.bands[b].fit_l3]
-        for b in sorted({p.band for p in self.phot}):
-            if self.bands[b].fit_ld:
-                names += [f"q1_{b}", f"q2_{b}"]
+        nsets = {b: sum(s.band == b for s in self.phot) for b in bands}
+        self._jset = {b for b in bands if self.bands[b].j_per_set and nsets[b] > 1}
+        for b in bands:
+            if b in self._jset:
+                names += [f"J_{s.name}" for s in self.phot if s.band == b]
+            else:
+                names += [f"J_{b}"]
+        names += [f"l3_{b}" for b in bands if self.bands[b].fit_l3]
+        for b in bands:
+            if self.bands[b].l3_per_set:
+                names += [f"l3_{s.name}" for s in self.phot if s.band == b]
+        for b in bands:
+            names += self.bands[b].ld_names(b)
         for p in self.phot:
-            names += [f"norm_{p.name}", f"lnjit_{p.name}"]
+            if not p.windowed:
+                names += [f"norm_{p.name}"]
+            names += [f"lnjit_{p.name}"]
         names += ["K1", "K2", "gamma"]
         if self.rv is not None:
             names += ["lnjit_rv"]
             if self.rv_outliers:
                 names += ["f_out_rv"]
+        if len(set(names)) != len(names):
+            raise ValueError("parameter names clash: give data sets names distinct from the bands")
         self.names = names
         self.idx = {n: i for i, n in enumerate(names)}
         if self.rv is None and not {"K1", "K2"} <= set(self.gaussian_priors):
             raise ValueError("Need epoch RVs or Gaussian priors on K1 and K2 "
                              "(e.g. from the Gaia orbit solution) to get masses.")
+        self._prepare()
+
+    # ------------------------------------------------------------------ setup
+    def _prepare(self):
+        """Per-band concatenated times (the eclipse losses are computed once
+        per band and cached) and per-set window bookkeeping."""
+        self._band_t, self._band_exp, self._slices = {}, {}, {}
+        for b in sorted({p.band for p in self.phot}):
+            sets = [s for s in self.phot if s.band == b]
+            n = np.cumsum([0] + [len(s.t) for s in sets])
+            self._band_t[b] = np.concatenate([np.asarray(s.t, float) for s in sets])
+            if any(s.nsub > 1 and s.texp > 0 for s in sets):    # exposure-time integration
+                self._band_exp[b] = (
+                    np.concatenate([np.full(len(s.t), float(s.texp)) for s in sets]),
+                    np.concatenate([np.full(len(s.t), max(int(s.nsub), 1)) for s in sets]))
+            for s, i0, i1 in zip(sets, n[:-1], n[1:]):
+                self._slices[s.name] = slice(i0, i1)
+        self._win = {}
+        for s in self.phot:
+            if not s.windowed:
+                continue
+            deg = int(self.bands[s.band].baseline_deg)
+            win = np.asarray(s.win, int)
+            iw = np.flatnonzero(win >= 0)
+            _, wid = np.unique(win[iw], return_inverse=True)
+            x = np.asarray(s.xwin, float)[iw]
+            self._win[s.name] = dict(
+                iw=iw, io=np.flatnonzero(win < 0), wid=wid, nw=int(wid.max()) + 1, deg=deg,
+                xp=np.vstack([x**j for j in range(2 * deg + 1)]),
+                hank=np.add.outer(np.arange(deg + 1), np.arange(deg + 1)))
+        self._cache = {}
+
+    def __getstate__(self):          # don't ship cached model arrays to worker processes
+        d = dict(self.__dict__)
+        d["_cache"] = {}
+        return d
 
     # ------------------------------------------------------------------ utils
     def unpack(self, theta):
@@ -131,16 +289,124 @@ class EBFitter:
         r2 = p["rsum"] * p["k"] / (1 + p["k"])
         return e, omega, inc, r1, r2
 
-    def model_flux(self, p, pset, t=None):
+    def ld_coeffs(self, p, band):
+        """(ld1, ld2): each star's coefficients of the band's law."""
+        b = self.bands[band]
+        if not b.fit_ld:
+            return tuple(b.ld1), tuple(b.ld2)
+        v = [p[n] for n in b.ld_names(band)]
+        if b.fit_ld == "shared":
+            ld = (kipping_to_quadratic(*v) if b.ld_law == "quad"
+                  else ldmod.h_to_power2(*v))
+            return ld, ld
+        if b.ld_law == "quad":
+            return (v[0], v[1]), (v[2], v[3])
+        return ldmod.h_to_power2(v[0], v[1]), ldmod.h_to_power2(v[2], v[3])
+
+    def surface_brightness_ratio(self, p, s):
+        return p[f"J_{s.name}"] if s.band in self._jset else p[f"J_{s.band}"]
+
+    def third_light(self, p, s):
+        b = self.bands[s.band]
+        if b.l3_per_set:
+            return p[f"l3_{s.name}"]
+        return p[f"l3_{s.band}"] if b.fit_l3 else b.l3
+
+    def _losses(self, p, band, t=None, texp=0.0, nsub=1):
+        """(loss1, loss2) for all points of the band (cached on the geometry
+        and limb darkening: J, l3, normalisations, baselines and jitters
+        don't change them), or at times t (not cached), each averaged over
+        its exposure (PhotSet.texp, nsub; for times t: texp, nsub)."""
         e, omega, inc, r1, r2 = self.orbit(p)
-        b = self.bands[pset.band]
-        ld1, ld2 = b.ld1, b.ld2
-        if b.fit_ld:
-            ld1 = ld2 = kipping_to_quadratic(p[f"q1_{pset.band}"], p[f"q2_{pset.band}"])
-        f = model.light_curve(pset.t if t is None else t, p["P"], p["t0"], e, omega,
-                              inc, r1, r2, p[f"J_{pset.band}"], ld1, ld2,
-                              p.get(f"l3_{pset.band}", b.l3))
-        return p[f"norm_{pset.name}"] * f
+        ld1, ld2 = self.ld_coeffs(p, band)
+        args = (p["P"], p["t0"], e, omega, inc, r1, r2, tuple(ld1), tuple(ld2))
+        law = self.bands[band].ld_law
+        if t is not None:
+            return model.eclipse_losses_integrated(np.atleast_1d(np.asarray(t, float)), texp, nsub,
+                                                   *args, law=law)
+        key = tuple(float(x) for x in (*args[:7], *args[7], *args[8]))
+        hit = self._cache.get(band)
+        if hit is None or hit[0] != key:
+            if band in self._band_exp:
+                ls = model.eclipse_losses_integrated(self._band_t[band], *self._band_exp[band],
+                                                     *args, law=law)
+            else:
+                ls = model.eclipse_losses(self._band_t[band], *args, law=law)
+            hit = (key, *ls)
+            self._cache[band] = hit
+        return hit[1], hit[2]
+
+    def eclipse_model(self, p, s, t=None):
+        """Normalised eclipse model (with third light; no normalisation or
+        baseline) at the set's own times, or at times t (averaged over the
+        set's exposure time, like its data)."""
+        l1, l2 = self._losses(p, s.band, t, s.texp, s.nsub)
+        if t is None:
+            sl = self._slices[s.name]
+            l1, l2 = l1[sl], l2[sl]
+        return model.combine_flux(l1, l2, p["k"], self.surface_brightness_ratio(p, s),
+                                  self.third_light(p, s))
+
+    def _baseline(self, p, s, m0):
+        """Multiplicative baseline at each point of the set (model = base * m0),
+        the per-point variance, and sum of log det of the baselines' normal
+        matrices (for marginalise_baselines; 0 for plain sets).
+
+        Plain sets: base = norm_<set>. Windowed sets: in each eclipse window
+        the polynomial sum_j c_j x^j (x = PhotSet.xwin) with c the weighted
+        least-squares solution for flux ~ m0 * poly, computed for all windows
+        at once from bincount sums; outside windows (if a set has such
+        points: eclipse_window_sets no longer keeps any) one weighted
+        least-squares constant."""
+        var = s.err**2 + np.exp(2 * p[f"lnjit_{s.name}"])
+        W = self._win.get(s.name)
+        if W is None:
+            return np.full_like(m0, p[f"norm_{s.name}"]), var, 0.0
+        f = s.flux
+        base = np.empty_like(m0)
+        logdet = 0.0
+        io = W["io"]
+        if io.size:
+            w, m = 1 / var[io], m0[io]
+            smm = np.sum(w * m * m)
+            base[io] = np.sum(w * m * f[io]) / smm
+            if self.marginalise_baselines:
+                logdet += np.log(smm)
+        iw, wid, nw, deg, xp = W["iw"], W["wid"], W["nw"], W["deg"], W["xp"]
+        w, m, fw = 1 / var[iw], m0[iw], f[iw]
+        wmm, wmf = w * m * m, w * m * fw
+        S = np.stack([np.bincount(wid, wmm * xp[j], nw) for j in range(2 * deg + 1)], axis=1)
+        R = np.stack([np.bincount(wid, wmf * xp[j], nw) for j in range(deg + 1)], axis=1)
+        N = S[:, W["hank"]]                                   # (nw, deg+1, deg+1)
+        c = np.linalg.solve(N, R[..., None])[..., 0]          # (nw, deg+1)
+        base[iw] = np.einsum("ij,ji->i", c[wid], xp[:deg + 1])
+        if self.marginalise_baselines:
+            logdet += float(np.sum(np.linalg.slogdet(N)[1]))
+        return base, var, logdet
+
+    def components(self, p, s):
+        """(m0, base): the set's eclipse model and multiplicative baseline at
+        its own times; the full model is base * m0 and the data divided by
+        base are directly comparable with m0."""
+        m0 = self.eclipse_model(p, s)
+        return m0, self._baseline(p, s, m0)[0]
+
+    def norm(self, p, s):
+        """Overall normalisation of the set: norm_<set>, or for windowed sets
+        the profiled out-of-window constant (1 if there are no such points)."""
+        if not s.windowed:
+            return p[f"norm_{s.name}"]
+        m0, base = self.components(p, s)
+        io = self._win[s.name]["io"]
+        return float(base[io[0]]) if io.size else 1.0
+
+    def model_flux(self, p, pset, t=None):
+        """Model flux at the set's own points (with the eclipse-window baselines),
+        or norm * eclipse model at times t."""
+        if t is None:
+            m0, base = self.components(p, pset)
+            return base * m0
+        return self.norm(p, pset) * self.eclipse_model(p, pset, t)
 
     def model_rv(self, p, t):
         e, omega, *_ = self.orbit(p)
@@ -148,40 +414,96 @@ class EBFitter:
                                        p["K1"], p["K2"], p["gamma"])
 
     # ------------------------------------------------------------- posterior
-    def log_prior(self, p):
+    def _in_bounds(self, p):
         e = p["secosw"] ** 2 + p["sesinw"] ** 2
-        if not (0 <= e < 0.9 and 0 <= p["cosi"] < 1 and 0 < p["rsum"] < 0.8
+        if not (0 <= e < E_MAX and 0 <= p["cosi"] < 1 and 0 < p["rsum"] < 0.8
                 and 0.1 < p["k"] < 10 and p["P"] > 0
                 and p["K1"] > 0 and p["K2"] > 0):
-            return -np.inf
+            return False
         for n, v in p.items():
             if n.startswith("J_") and not 0 < v < 20:
-                return -np.inf
+                return False
             if n.startswith("lnjit") and not -15 < v < 5:
-                return -np.inf
+                return False
             if n.startswith("l3_") and not L3_RANGE[0] < v < L3_RANGE[1]:
-                return -np.inf
-            if n[:3] in ("q1_", "q2_") and not 0 < v < 1:
-                return -np.inf
+                return False
+            if n[:3] in ("q1_", "q2_", "h1_", "h1a", "h1b") and not 0 < v < 1:
+                return False
+            if n[:3] in ("h2_", "h2a", "h2b") and not 0 < v < H2_MAX:
+                return False
         if "f_out_rv" in p and not 0 <= p["f_out_rv"] < F_OUT_RV_MAX:
-            return -np.inf
-        lp = 0.0
+            return False
+        for b, s in self.bands.items():
+            if s.fit_ld == "per_star" and s.ld_law == "quad":
+                for st in "ab":   # Kipping (2013) physical region: I > 0, dI/dmu > 0
+                    u1, u2 = p[f"u1{st}_{b}"], p[f"u2{st}_{b}"]
+                    if not (u1 > 0 and u1 + u2 < 1 and u1 + 2 * u2 > 0):
+                        return False
+            if s.fit_ld and s.ld_law == "power2" and b in self.bands_present:
+                for c, alpha in self.ld_coeffs(p, b):   # must map to a valid power-2 law
+                    if not power2_valid(c, alpha):
+                        return False
+        return True
+
+    def prior_terms(self, p):
+        """Gaussian prior terms as (residual, parameter) pairs: the log prior
+        is -1/2 sum residual^2 inside the hard bounds. The parameter is the
+        one the residual belongs to (for the least-squares Jacobian)."""
+        out = []
         for b, s in self.bands.items():
             if s.fit_l3 and f"l3_{b}" in p:
-                lp += -0.5 * ((p[f"l3_{b}"] - s.l3) / s.l3_sigma) ** 2
+                out.append(((p[f"l3_{b}"] - s.l3) / s.l3_sigma, f"l3_{b}"))
+            if s.l3_per_set:
+                centre = p.get(f"l3_{b}", s.l3) if s.fit_l3 else s.l3
+                for ps in self.phot:
+                    if ps.band == b:
+                        n = f"l3_{ps.name}"
+                        out.append(((p[n] - centre) / s.l3_set_sigma, n))
+            if s.fit_ld and s.ld_prior_sigma is not None:
+                names = s.ld_names(b)
+                c1, c2 = s.ld_prior_space(s.ld1), s.ld_prior_space(s.ld2)
+                sig = s.ld_prior_sigma
+                if s.fit_ld == "per_star":
+                    vals, cen = [p[n] for n in names], [*c1, *c2]
+                    sig = (*sig, *sig)
+                    owners = names
+                else:
+                    ld = self.ld_coeffs(p, b)[0]
+                    vals = s.ld_prior_space(ld)
+                    cen = 0.5 * (np.asarray(c1) + np.asarray(c2))
+                    owners = names
+                for v, c, sg, n in zip(vals, cen, sig, owners):
+                    out.append(((v - c) / sg, n))
         for n, (mu, sig) in self.gaussian_priors.items():
-            lp += -0.5 * ((p[n] - mu) / sig) ** 2
-        return lp
+            out.append(((p[n] - mu) / sig, n))
+        return out
+
+    def log_prior(self, p):
+        if not self._in_bounds(p):
+            return -np.inf
+        return -0.5 * sum(r * r for r, _ in self.prior_terms(p))
 
     @staticmethod
     def _gauss(resid, err, lnjit):
         var = err**2 + np.exp(2 * lnjit)
         return -0.5 * np.sum(resid**2 / var + np.log(2 * np.pi * var))
 
+    def set_log_likelihood(self, p, s):
+        m0 = self.eclipse_model(p, s)
+        base, var, logdet = self._baseline(p, s, m0)
+        r = s.flux - base * m0
+        return -0.5 * (np.sum(r * r / var + np.log(2 * np.pi * var)) + logdet)
+
+    def phot_residuals(self, p, s):
+        """(data - model) / sigma for one set, jitter included."""
+        m0 = self.eclipse_model(p, s)
+        base, var, _ = self._baseline(p, s, m0)
+        return (s.flux - base * m0) / np.sqrt(var)
+
     def log_likelihood(self, p):
         ll = 0.0
         for s in self.phot:
-            ll += self._gauss(s.flux - self.model_flux(p, s), s.err, p[f"lnjit_{s.name}"])
+            ll += self.set_log_likelihood(p, s)
         if self.rv is not None:
             ll += self.rv_log_likelihood(p)
         return ll
@@ -266,6 +588,27 @@ class EBFitter:
             q = (1 - ps) * q + ps * np.nan_to_num(np.exp(lout - swap))
         return np.where(np.isnan(same), np.nan, q)
 
+    def rv_pseudo_residuals(self, p):
+        """One non-negative number per RV epoch whose squares sum to
+        -2 x the RV log likelihood + a constant (fixed jitter and f_out_rv):
+        sqrt(2 (U - L)) with L the epoch's log likelihood and U its upper bound
+        (every measurement at zero residual). For the least-squares optimiser."""
+        same, swap, _ = self._rv_terms(p)
+        L = self._epoch_sum(same)
+        if self.rv_allow_swaps:
+            L = np.logaddexp(L, self._epoch_sum(swap)) - np.log(2)
+        rv = self.rv
+        obs, err = np.c_[rv.rv1, rv.rv2], np.c_[rv.err1, rv.err2]
+        u = self._gauss_each(np.zeros_like(obs), err, p["lnjit_rv"])
+        if self.rv_outliers:
+            f = p["f_out_rv"]
+            centre, sig = self.rv_outlier_distribution()
+            lout = self._gauss_each(obs - centre, np.sqrt(err**2 + sig**2), -np.inf)
+            with np.errstate(invalid="ignore"):     # missing RVs stay NaN
+                u = np.logaddexp(np.log1p(-f) + u, (np.log(f) if f > 0 else -np.inf) + lout)
+        U = self._epoch_sum(np.where(np.isfinite(obs), u, np.nan))
+        return np.sqrt(np.maximum(2 * (U - L), 0.0))
+
     def log_prob(self, theta):
         p = self.unpack(theta)
         lp = self.log_prior(p)
@@ -281,10 +624,177 @@ class EBFitter:
             raise ValueError(f"Initial guess missing: {missing}")
         return np.array([guess[n] for n in self.names], float)
 
-    def optimise(self, theta0, max_rounds=8, tol=0.05, verbose=True):
-        """Maximum a posteriori estimate: repeated Powell passes until the log
-        posterior improves by less than `tol` (Powell copes far better than
-        Nelder-Mead with ~15-20 correlated parameters)."""
+    def _noise_names(self):
+        return [n for n in self.names if n.startswith("lnjit") or n == "f_out_rv"]
+
+    def param_bounds(self):
+        """Box bounds matching the hard limits of the prior (for least_squares)."""
+        inf = np.inf
+        lo, hi = np.full(len(self.names), -inf), np.full(len(self.names), inf)
+        se = np.sqrt(E_MAX)
+        fixed = dict(P=(0, inf), secosw=(-se, se), sesinw=(-se, se), cosi=(0, 1), rsum=(0, 0.8),
+                     k=(0.1, 10), K1=(0, inf), K2=(0, inf), f_out_rv=(0, F_OUT_RV_MAX))
+        for i, n in enumerate(self.names):
+            if n in fixed:
+                lo[i], hi[i] = fixed[n]
+            elif n.startswith("J_"):
+                lo[i], hi[i] = 0, 20
+            elif n.startswith("lnjit"):
+                lo[i], hi[i] = -15, 5
+            elif n.startswith("l3_"):
+                lo[i], hi[i] = L3_RANGE
+            elif n[:3] in ("q1_", "q2_", "h1_", "h1a", "h1b"):
+                lo[i], hi[i] = 0, 1
+            elif n[:3] in ("h2_", "h2a", "h2b"):
+                lo[i], hi[i] = 0, H2_MAX
+            elif n[:3] in ("u1a", "u1b"):
+                lo[i], hi[i] = 0, 2
+            elif n[:3] in ("u2a", "u2b"):
+                lo[i], hi[i] = -1, 1
+        return lo, hi
+
+    def _fd_steps(self):
+        return 1e-3 * self.default_scales()
+
+    def _owner(self):
+        """Data set each parameter belongs to (None for global parameters)."""
+        own = {}
+        for s in self.phot:
+            for pre in ("J_", "l3_", "norm_", "lnjit_"):
+                if pre + s.name in self.idx:
+                    own[pre + s.name] = s.name
+        return own
+
+    def residual_vector(self, theta):
+        """Whitened residuals (fixed jitters), RV pseudo-residuals and prior
+        residuals, laid out as [set 0, set 1, ..., RV epochs, priors]: the sum
+        of squares is -2 log posterior + const at fixed lnjit_*/f_out_rv,
+        except for the baseline log-det term (marginalise_baselines)."""
+        p = self.unpack(theta)
+        e = p["secosw"] ** 2 + p["sesinw"] ** 2
+        if e >= E_MAX:              # outside the box's corner: project back
+            sc = np.sqrt(0.999 * E_MAX / e)
+            p["secosw"] *= sc
+            p["sesinw"] *= sc
+        parts = [self.phot_residuals(p, s) for s in self.phot]
+        if self.rv is not None:
+            parts.append(self.rv_pseudo_residuals(p))
+        parts.append(np.array([r for r, _ in self.prior_terms(p)], float))
+        return np.concatenate(parts)
+
+    def _row_map(self, theta):
+        """Rows of the residual vector each set-owned parameter can change."""
+        p = self.unpack(theta)
+        n = np.cumsum([0] + [len(s.t) for s in self.phot])
+        rows = {s.name: np.arange(a, b) for s, a, b in zip(self.phot, n[:-1], n[1:])}
+        off = n[-1] + (len(self.rv.t) if self.rv is not None else 0)
+        prior_rows = {}
+        for i, (_, name) in enumerate(self.prior_terms(p)):
+            prior_rows.setdefault(name, []).append(off + i)
+        return rows, prior_rows
+
+    def _lsq_pass(self, theta, free, verbose=False, max_nfev=200):
+        """least_squares (trust region) over the parameters `free` (indices),
+        everything else held, variables scaled by default_scales (the
+        Jacobian-based scaling, x_scale="jac", stalled on misspecified models).
+        Finite-difference Jacobian with column grouping:
+        parameters owned by different data sets (J_<set>, l3_<set>, norm_<set>)
+        touch disjoint rows, so all of one kind are stepped together; with the
+        eclipse losses cached on the geometry those evaluations are cheap."""
+        theta = np.array(theta, float)
+        lo, hi = self.param_bounds()
+        lo, hi = lo[free], hi[free]
+        span = np.where(np.isfinite(hi - lo), hi - lo, 1.0)
+        eps = 1e-9 * span
+        x0 = np.clip(theta[free], lo + eps, hi - eps)
+        steps = self._fd_steps()[free]
+        own = self._owner()
+        names = [self.names[i] for i in free]
+        groups = {}
+        for j, n in enumerate(names):
+            key = ("set", n.split("_", 1)[0]) if n in own else ("glob", j)
+            groups.setdefault(key, []).append(j)
+        rows, prior_rows = self._row_map(theta)
+
+        def full(x):
+            th = theta.copy()
+            th[free] = x
+            return th
+
+        def fun(x):
+            return self.residual_vector(full(x))
+
+        def jac(x, f0=None):
+            if f0 is None:
+                f0 = fun(x)
+            Jm = np.zeros((f0.size, x.size))
+            for key, cols in groups.items():
+                h = steps[cols]
+                if key[0] == "glob" and lo[cols[0]] < x[cols[0]] - h[0] and x[cols[0]] + h[0] < hi[cols[0]]:
+                    # central differences: forward ones were not accurate enough for
+                    # strongly curved directions (P over a long baseline), which
+                    # stalled the solver on misspecified models
+                    xp, xm = x.copy(), x.copy()
+                    xp[cols[0]] += h[0]
+                    xm[cols[0]] -= h[0]
+                    Jm[:, cols[0]] = (fun(xp) - fun(xm)) / (2 * h[0])
+                    continue
+                h = np.where(x[cols] + h < hi[cols], h, -h)     # stay inside the box
+                xs = x.copy()
+                xs[cols] += h
+                d = (fun(xs) - f0)
+                if key[0] == "glob":
+                    Jm[:, cols[0]] = d / h[0]
+                else:
+                    for c, hc in zip(cols, h):
+                        r = np.r_[rows[own[names[c]]], prior_rows.get(names[c], [])].astype(int)
+                        Jm[r, c] = d[r] / hc
+            return Jm
+
+        sol = least_squares(fun, x0, jac=lambda x: jac(x), bounds=(lo, hi), method="trf",
+                            x_scale=self.default_scales()[free], xtol=1e-10, ftol=1e-10, gtol=1e-8,
+                            max_nfev=max_nfev, verbose=0)
+        if verbose:
+            print(f"    least squares: {sol.nfev} evaluations, chi^2 {2 * sol.cost:.1f}, {sol.message}")
+        return full(sol.x)
+
+    def _update_noise(self, theta):
+        """Each jitter (and f_out_rv) maximised in turn with all else held;
+        cheap, since the eclipse model is cached."""
+        theta = np.array(theta, float)
+        p = self.unpack(theta)
+        for s in self.phot:
+            n = f"lnjit_{s.name}"
+
+            def nll(v, n=n, s=s):
+                p[n] = v
+                return -self.set_log_likelihood(p, s)
+            p[n] = minimize_scalar(nll, bounds=(-15 + 1e-6, 5 - 1e-6), method="bounded",
+                                   options=dict(xatol=1e-4)).x
+        if self.rv is not None:
+            for n, bnd in (("lnjit_rv", (-15 + 1e-6, 5 - 1e-6)),
+                           ("f_out_rv", (0.0, F_OUT_RV_MAX - 1e-6)), ("lnjit_rv", (-15 + 1e-6, 5 - 1e-6))):
+                if n not in p:
+                    continue
+
+                def nll(v, n=n):
+                    p[n] = v
+                    return -self.rv_log_likelihood(p) - 0.5 * sum(
+                        r * r for r, m in self.prior_terms(p) if m == n)
+                p[n] = minimize_scalar(nll, bounds=bnd, method="bounded", options=dict(xatol=1e-5)).x
+        return np.array([p[n] for n in self.names], float)
+
+    def optimise(self, theta0, max_rounds=8, tol=0.05, verbose=True, method="lsq"):
+        """Maximum a posteriori estimate.
+
+        method="lsq" (default): alternate (1) a trust-region least-squares fit
+        of every parameter except the jitters and f_out_rv (held), on whitened
+        residuals, RV pseudo-residuals and prior residuals (see
+        residual_vector), and (2) 1-D maximisation of each jitter and f_out_rv;
+        until the log posterior improves by less than `tol`. At a fixed point
+        both blocks are at their conditional maxima, i.e. at the joint MAP.
+        method="powell": repeated Powell passes on the log posterior (the old
+        method; derivative-free but slow with many parameters)."""
         theta = np.array(theta0, float)
 
         def nlp(x):
@@ -292,16 +802,34 @@ class EBFitter:
             return -v if np.isfinite(v) else 1e25
 
         last = -nlp(theta)
+        if method == "powell":
+            for i in range(max_rounds):
+                theta = minimize(nlp, theta, method="Powell",
+                                 options=dict(maxfev=200 * len(theta), xtol=1e-8, ftol=1e-10)).x
+                now = -nlp(theta)
+                if verbose:
+                    print(f"  optimise round {i + 1}: log posterior = {now:.2f}")
+                if now - last < tol:
+                    break
+                last = now
+            return theta
+        if method != "lsq":
+            raise ValueError(f"unknown method {method!r}")
+        noise = set(self._noise_names())
+        free = np.array([i for i, n in enumerate(self.names) if n not in noise], int)
+        best, best_lp = theta, last
         for i in range(max_rounds):
-            theta = minimize(nlp, theta, method="Powell",
-                             options=dict(maxfev=200 * len(theta), xtol=1e-8, ftol=1e-10)).x
+            theta = self._lsq_pass(theta, free, verbose)
+            theta = self._update_noise(theta)
             now = -nlp(theta)
             if verbose:
                 print(f"  optimise round {i + 1}: log posterior = {now:.2f}")
+            if now > best_lp:
+                best, best_lp = theta, now
             if now - last < tol:
                 break
             last = now
-        return theta
+        return best
 
     def default_scales(self):
         """Initial walker scatter for each parameter."""

@@ -13,25 +13,331 @@ from . import fit, model
 
 
 def make_fitter(phot_frames: dict, rv_frame: pd.DataFrame | None, cfg, priors=None,
-                fit_l3=(), fit_ld=()):
-    """phot_frames: {set_name: DataFrame(time_btjd, flux, flux_err, band)}
-    fit_l3: bands whose third light is a free parameter."""
-    phot = [fit.PhotSet(name, str(df.band.iloc[0]), df.time_btjd.to_numpy(),
-                        df.flux.to_numpy(), df.flux_err.to_numpy())
-            for name, df in phot_frames.items() if len(df)]
+                fit_l3=(), fit_ld=(), band_options=None, **fitter_kw):
+    """phot_frames: {set_name: DataFrame(time_btjd, flux, flux_err, band)}, plus
+    optional columns win, xwin (eclipse windows, see eclipse_window_sets) and
+    exptime_s (exposure time [s], see add_exposure_times: the model is then
+    averaged over the exposure with supersample_factor sub-samples).
+    fit_l3: bands whose third light is a free parameter; fit_ld: bands with
+    free limb darkening shared by both stars. band_options: {band: dict of
+    BandSettings fields} overriding the config defaults (cfg.LD_LAW,
+    cfg.J_PER_SET, cfg.L3_PER_SET, cfg.BASELINE_DEG, ...)."""
+    phot = []
+    for name, df in phot_frames.items():
+        if not len(df):
+            continue
+        win = df.win.to_numpy(int) if "win" in df else None
+        xwin = df.xwin.to_numpy(float) if "xwin" in df else None
+        texp_s = float(np.nanmedian(df.exptime_s)) if "exptime_s" in df else 0.0
+        texp_s = texp_s if np.isfinite(texp_s) else 0.0
+        phot.append(fit.PhotSet(name, str(df.band.iloc[0]), df.time_btjd.to_numpy(float),
+                                df.flux.to_numpy(float), df.flux_err.to_numpy(float), win, xwin,
+                                texp=texp_s / 86400.0, nsub=supersample_factor(texp_s, cfg)))
     rv = None
     if rv_frame is not None and len(rv_frame):
         rv = fit.RVSet(*(rv_frame[c].to_numpy(float) for c in
                          ("time_btjd", "rv1", "rv1_err", "rv2", "rv2_err")))
     bands = {}
+    band_options = band_options or {}
     for p in phot:
+        if p.band in bands:
+            continue
         ld1, ld2 = cfg.LIMB_DARKENING.get(p.band, ((0.5, 0.2), (0.5, 0.2)))
-        bands[p.band] = fit.BandSettings(
-            ld1, ld2, cfg.THIRD_LIGHT.get(p.band, 0.0), fit_l3=p.band in fit_l3,
-            fit_ld=p.band in fit_ld,
-            l3_sigma=getattr(cfg, "THIRD_LIGHT_PRIOR_SIGMA", fit.L3_PRIOR_SIGMA))
+        kw = dict(ld1=ld1, ld2=ld2, l3=cfg.THIRD_LIGHT.get(p.band, 0.0),
+                  fit_l3=p.band in fit_l3, fit_ld=p.band in fit_ld,
+                  l3_sigma=getattr(cfg, "THIRD_LIGHT_PRIOR_SIGMA", fit.L3_PRIOR_SIGMA),
+                  j_per_set=getattr(cfg, "J_PER_SET", {}).get(p.band, False),
+                  l3_per_set=getattr(cfg, "L3_PER_SET", {}).get(p.band, False),
+                  l3_set_sigma=getattr(cfg, "L3_SET_PRIOR_SIGMA", fit.L3_SET_PRIOR_SIGMA),
+                  baseline_deg=getattr(cfg, "BASELINE_DEG", 2))
+        kw.update(band_options.get(p.band, {}))
+        bands[p.band] = fit.BandSettings(**kw)
     return fit.EBFitter(phot, rv, bands, priors or {},
-                        rv_outliers=getattr(cfg, "RV_OUTLIERS", True))
+                        rv_outliers=getattr(cfg, "RV_OUTLIERS", True), **fitter_kw)
+
+
+def fill_guess(fitter: fit.EBFitter, g: dict, strict=True):
+    """A starting dict with every parameter of `fitter`: values in g are kept;
+    per-set parameters missing from g (e.g. after splitting a band into
+    sectors) start from the band's value (J_<band>, l3_<band>; initial_guess
+    stores those too), the data (norm, jitter) or the band settings (LD)."""
+    out = {n: g[n] for n in fitter.names if n in g}
+    for s in fitter.phot:
+        b = fitter.bands[s.band]
+        J = g.get(f"J_{s.band}", np.median([v for k, v in g.items() if k.startswith("J_")]
+                                            or [0.8]))
+        out.setdefault(f"J_{s.name}", J)
+        out.setdefault(f"l3_{s.band}", b.l3)
+        out.setdefault(f"l3_{s.name}", g.get(f"l3_{s.band}", b.l3))
+        out.setdefault(f"norm_{s.name}", float(np.median(s.flux)))
+        out.setdefault(f"lnjit_{s.name}", float(np.log(0.1 * np.median(s.err))))
+        for n, v in b.ld_start(s.band).items():
+            out.setdefault(n, v)
+    if not strict:                   # e.g. before the shape parameters are drawn
+        return {**g, **out}
+    missing = [n for n in fitter.names if n not in out]
+    if missing:
+        raise ValueError(f"Initial guess missing: {missing}")
+    return {n: out[n] for n in fitter.names}
+
+
+def supersample_factor(texp_s, cfg=None):
+    """Sub-samples per exposure for an exposure time texp_s [s]: 1 (no
+    smearing) up to cfg.EXPOSURE_UNSMEARED_MAX_S (20 s: TESS fast cadence;
+    Gaia's per-CCD integrations are ~4 s), else cfg.EXPOSURE_SUBSAMPLES_PER_120S
+    (5) per 120 s, at least 2: 5 for TESS 2-min data, 9 for 200 s and 75 for
+    30-min FFIs. The midpoint-rule error falls as 1/nsub^2."""
+    short = getattr(cfg, "EXPOSURE_UNSMEARED_MAX_S", 20.0)
+    n120 = getattr(cfg, "EXPOSURE_SUBSAMPLES_PER_120S", 5)
+    if not np.isfinite(texp_s) or texp_s <= short:
+        return 1
+    return int(max(2, np.ceil(n120 * texp_s / 120.0 - 1e-9)))
+
+
+def add_exposure_times(df: pd.DataFrame, column="exptime_s"):
+    """df with a column of exposure times [s]: per sector (if there is a
+    sector column), the median time step. TESS co-adds 2-s frames over the
+    whole cadence, so the light is smeared over the full cadence interval.
+    An existing column (e.g. from the light-curve files) is kept."""
+    if column in df:
+        return df
+    t = df.time_btjd.to_numpy(float)
+    out = np.full(len(df), np.nan)
+    keys = df.sector.to_numpy() if "sector" in df else np.zeros(len(df))
+    for k in pd.unique(keys):
+        m = keys == k
+        tt = np.sort(t[m])
+        if tt.size > 1:
+            out[m] = 86400.0 * float(np.median(np.diff(tt)))
+    return df.assign(**{column: out})
+
+
+def split_sectors(df: pd.DataFrame, prefix="tess"):
+    """{f"{prefix}_s<sector>": rows of that sector} (one set per sector, so
+    each gets its own normalisation, jitter and, if enabled, J and l3)."""
+    if "sector" not in df:
+        return {prefix: df}
+    return {f"{prefix}_s{int(s)}": d for s, d in df.groupby("sector", sort=True)}
+
+
+def eclipse_window_sets(raw: pd.DataFrame, g: dict, inflate=2.0, ecl_inflate=1.05, min_side=10,
+                        prefix="tess", verbose=True):
+    """One data set per sector for fitting with eclipse-window baselines.
+
+    Window = all points within `inflate` x (r1 + r2) of a conjunction (as
+    near_eclipse, i.e. the trimming mask), one per eclipse event. The RAW
+    flux (sector-normalised PDCSAP, `raw`) is used: the fit multiplies the
+    model in each window by a local polynomial (see fit.EBFitter), so no
+    detrending can bias the eclipse baselines.
+
+    Points outside all windows are NOT kept. The model has no out-of-eclipse
+    variation (no ellipsoidal, reflection or beaming terms), so they carry
+    no information on the radii; they only set a normalisation of their own
+    and, sharing the set's jitter with the raw in-window points, would
+    misweight the eclipses (detrended out-of-eclipse flux is far cleaner
+    than raw flux under a quadratic baseline).
+
+    An event is kept only with >= `min_side` out-of-eclipse points (beyond
+    `ecl_inflate` x (r1 + r2)) on EACH side within its window: a baseline
+    fitted on one side only would be extrapolated across the eclipse. Events
+    cut by data gaps are dropped (all their points) and reported.
+    Returns ({set name: frame with columns win (window index), xwin (time
+    from the conjunction / the window's half-width) and wkind (0 primary,
+    1 secondary)}, list of dropped events (sector, kind, time of
+    conjunction, n_left, n_right))."""
+    sets, dropped = {}, []
+    e = g["secosw"] ** 2 + g["sesinw"] ** 2
+    w = np.arctan2(g["sesinw"], g["secosw"])
+    esinw, ecosw = e**0.5 * g["sesinw"], e**0.5 * g["secosw"]
+    ph_sec = secondary_phase(ecosw, esinw)
+    for sec, d in raw.groupby("sector", sort=True) if "sector" in raw else [(0, raw)]:
+        t = d.time_btjd.to_numpy(float)
+        nu = model.true_anomaly(t, g["P"], g["t0"], e, w)
+        u = w + nu
+        r = (1 - e**2) / (1 + e * np.cos(nu))
+        proj = r * np.abs(np.cos(u))
+        inwin = proj < inflate * g["rsum"]
+        inecl = proj < ecl_inflate * g["rsum"]
+        prim = np.sin(u) > 0
+        n_p = np.round((t - g["t0"]) / g["P"])
+        n_s = np.round((t - g["t0"]) / g["P"] - ph_sec)
+        ev = np.where(prim, 2 * n_p, 2 * n_s + 1).astype(np.int64)
+        before = np.cos(u) * np.where(prim, 1, -1) > 0
+        tc = g["t0"] + g["P"] * np.where(prim, n_p, n_s + ph_sec)
+        win = np.full(t.size, -1, np.int64)
+        xwin = np.zeros(t.size)
+        wkind = np.zeros(t.size, np.int64)
+        n_kept = 0
+        for k in np.unique(ev[inwin]):
+            m = inwin & (ev == k)
+            nl = int(np.sum(m & before & ~inecl))
+            nr = int(np.sum(m & ~before & ~inecl))
+            kind = "secondary" if k % 2 else "primary"
+            if not np.any(m & inecl):
+                continue                        # nothing of the eclipse itself: no information
+            if nl < min_side or nr < min_side:
+                dropped.append((int(sec), kind, float(tc[m][0]), nl, nr))
+                continue
+            dt = t[m] - tc[m]
+            win[m] = n_kept                     # compact, non-negative window index
+            n_kept += 1
+            xwin[m] = dt / max(np.max(np.abs(dt)), 1e-9)
+            wkind[m] = k % 2
+        keep = win >= 0
+        if keep.any():
+            name = f"{prefix}_s{int(sec)}"
+            sets[name] = d[keep].assign(win=win[keep], xwin=xwin[keep], wkind=wkind[keep])
+            if verbose:
+                c = window_type_counts({name: sets[name]})[name]
+                print(f"  {name}: {n_kept} eclipse windows ({c['primary']} primary, "
+                      f"{c['secondary']} secondary), {keep.sum()} raw points")
+        elif verbose:
+            print(f"  {prefix}_s{int(sec)}: no usable eclipse window: sector not used")
+    if dropped and verbose:
+        print(f"  dropped {len(dropped)} eclipse(s) cut by data gaps (< {min_side} out-of-eclipse "
+              "points on a side):")
+        for sec, kind, tcen, nl, nr in dropped:
+            print(f"    sector {sec} {kind} at BTJD {tcen:.3f} ({nl} before, {nr} after)")
+    return sets, dropped
+
+
+def window_type_counts(sets: dict):
+    """{set name: dict(primary=n, secondary=m)}: eclipse windows of each type
+    in each set (frames from eclipse_window_sets, with columns win, wkind)."""
+    out = {}
+    for name, df in sets.items():
+        if "win" not in df or "wkind" not in df:
+            continue
+        k = df[df.win >= 0].groupby("win").wkind.first()
+        out[name] = dict(primary=int(np.sum(k == 0)), secondary=int(np.sum(k == 1)))
+    return out
+
+
+def warn_missing_eclipse_types(counts: dict, j_per_set=False, l3_per_set=False):
+    """Print a WARNING for each set whose eclipse windows are all primaries
+    or all secondaries; returns the list of those set names. The surface-
+    brightness ratio is fixed mainly by the ratio of the two eclipse depths,
+    so with one eclipse type a per-set J (and l3) is set by one depth alone."""
+    one = [n for n, c in counts.items() if (c["primary"] == 0) != (c["secondary"] == 0)]
+    for n in one:
+        c = counts[n]
+        has = "primary" if c["primary"] else "secondary"
+        msg = (f"  WARNING: {n} has only {has} eclipses ({c[has]} window(s)), no "
+               f"{'secondary' if has == 'primary' else 'primary'}.")
+        if j_per_set:
+            msg += f" Its J_{n} is set by one eclipse depth only."
+        if l3_per_set:
+            msg += (f" J_{n} and l3_{n} are then separated only by the l3 prior "
+                    "(L3_SET_PRIOR_SIGMA).")
+        print(msg)
+    return one
+
+
+def ld_prior_centres(guess: dict, bands, teff_sys, atmosphere="PHOENIX-COND", method="M1",
+                     ref_band="TESS", verbose=True):
+    """Theoretical power-2 (c, alpha) for each star in each band, at Teffs from
+    the system Teff and the surface-brightness ratio in `ref_band` (or the
+    first band), and log g from the solution `guess` (the starting guess at
+    first, then the MAP solution: see refresh_ld_centres).
+
+    Outside the tables (or in a hole at the end of a logg row) the nearest
+    valid grid point is used, with a WARNING (ld.power2_lookup): the run
+    goes on, and info['clamped'] / info['notes'] record it for summary.json.
+    Returns ({band: (ld1, ld2)}, info dict)."""
+    from . import ld as ldmod
+    from .physics import absolute_parameters
+    e = guess["secosw"] ** 2 + guess["sesinw"] ** 2
+    k = guess["k"]
+    r1, r2 = guess["rsum"] / (1 + k), guess["rsum"] * k / (1 + k)
+    der = absolute_parameters(guess["P"], e, np.arccos(guess["cosi"]), guess["K1"], guess["K2"], r1, r2)
+    ref = ref_band if ref_band in bands else list(bands)[0]
+    Js = [v for n, v in guess.items() if n == f"J_{ref}" or
+          (n.startswith("J_") and n.lower().startswith(f"j_{ref.lower()}"))]
+    J = float(np.median(Js)) if Js else 1.0
+    T1, T2 = ldmod.component_teffs(teff_sys, J, k, ref)
+    g1, g2 = float(der["logg1"]), float(der["logg2"])
+    out, notes, clamped = {}, [], False
+    for b in bands:
+        pair = []
+        for star, T, lg in ((1, T1, g1), (2, T2, g2)):
+            c, a, inf = ldmod.power2_lookup(b, T, lg, atmosphere, method, clamp=True)
+            pair.append((c, a))
+            clamped |= inf["clamped"]
+            for n in inf["notes"]:
+                notes.append(f"{b} star {star}: {n}")
+                if verbose:
+                    word = "WARNING" if "using" in n else "NOTE"
+                    print(f"  {word}: limb darkening, {b} star {star}: {n}.")
+        out[b] = tuple(pair)
+    info = dict(teff_sys=float(teff_sys), teff1=T1, teff2=T2, logg1=g1, logg2=g2,
+                J_ref=J, ref_band=ref, atmosphere=atmosphere, method=method,
+                coefficients={b: [list(v[0]), list(v[1])] for b, v in out.items()},
+                clamped=bool(clamped), notes=notes)
+    return out, info
+
+
+def refresh_ld_centres(fitter: fit.EBFitter, p: dict, teff_sys, sigma, atmosphere="PHOENIX-COND",
+                       method="M1", threshold=0.25, verbose=True):
+    """Recompute the power-2 LD prior centres (or fixed values) from the
+    solution p (its log g, J and the system Teff) and compare them, in
+    Maxted's h1, h2, with those in the fitter's band settings, in units of
+    the prior widths `sigma` = (sigma_h1, sigma_h2) (also for bands whose
+    LD is fixed). If any moved by more than `threshold` sigma, all power-2
+    bands are updated in place (fitter.bands[b].ld1, ld2: the next MAP fit
+    uses them).
+    Returns (updated?, {band: [(star, d_h1/sigma, d_h2/sigma), ...]}, info)."""
+    bands = [b for b in fitter.bands_present if fitter.bands[b].ld_law == "power2"]
+    if not bands:
+        return False, {}, {}
+    new, info = ld_prior_centres(p, bands, teff_sys, atmosphere, method, verbose=verbose)
+    shifts, worst = {}, 0.0
+    for b in bands:
+        bs = fitter.bands[b]
+        shifts[b] = []
+        for star, old, nw in ((1, bs.ld1, new[b][0]), (2, bs.ld2, new[b][1])):
+            dh = (np.subtract(fit.ldmod.power2_to_h(*nw), fit.ldmod.power2_to_h(*old))
+                  / np.asarray(sigma, float))
+            shifts[b].append((star, float(dh[0]), float(dh[1])))
+            worst = max(worst, float(np.max(np.abs(dh))))
+    update = worst > threshold
+    if verbose:
+        print(f"  LD centres at the MAP solution (log g {info['logg1']:.3f} / {info['logg2']:.3f}, "
+              f"Teff {info['teff1']:.0f} / {info['teff2']:.0f} K): largest shift {worst:.2f} sigma"
+              + (f" > {threshold:g}: updating and refitting." if update else ": kept."))
+        for b in bands:
+            for (star, d1, d2), nw in zip(shifts[b], new[b]):
+                old = fitter.bands[b].ld1 if star == 1 else fitter.bands[b].ld2
+                print(f"    {b} star {star}: c {old[0]:.4f} -> {nw[0]:.4f}, alpha {old[1]:.4f} -> "
+                      f"{nw[1]:.4f} (h1 {d1:+.2f} sigma, h2 {d2:+.2f} sigma)")
+    if update:
+        for b in bands:
+            fitter.bands[b].ld1, fitter.bands[b].ld2 = new[b]
+        fitter._cache = {}
+    return update, shifts, info
+
+
+def ld_summary(fitter: fit.EBFitter, p: dict):
+    """Per band and star, the limb darkening of solution p: (c, alpha) and
+    (h1, h2) for the power-2 law, (u1, u2) for the quadratic, whether it was
+    fitted, and the table/prior values (BandSettings.ld1, ld2)."""
+    out = {}
+    for b in fitter.bands_present:
+        bs = fitter.bands[b]
+        ld1, ld2 = fitter.ld_coeffs(p, b)
+        rows = {}
+        for star, v, ref in (("star1", ld1, bs.ld1), ("star2", ld2, bs.ld2)):
+            v = [float(x) for x in v]
+            if bs.ld_law == "power2":
+                h = fit.ldmod.power2_to_h(*v)
+                hr = fit.ldmod.power2_to_h(*ref)
+                rows[star] = dict(c=v[0], alpha=v[1], h1=float(h[0]), h2=float(h[1]),
+                                  table_c=float(ref[0]), table_alpha=float(ref[1]),
+                                  table_h1=float(hr[0]), table_h2=float(hr[1]))
+            else:
+                rows[star] = dict(u1=v[0], u2=v[1], ref_u1=float(ref[0]), ref_u2=float(ref[1]))
+        out[b] = dict(law=bs.ld_law, fitted=bs.fit_ld or "fixed",
+                      prior_sigma=list(bs.ld_prior_sigma) if bs.ld_prior_sigma else None, **rows)
+    return out
 
 
 def _shift_t0_to_middle(t0, P, fitter):
@@ -145,12 +451,12 @@ def initial_guess(fitter: fit.EBFitter, P, t0=None, e=0.0, omega_deg=90.0,
     elif ecosw is not None:
         g["secosw"], g["sesinw"] = _sqrt_e_params(ecosw, np.sqrt(e) * g["sesinw"])
 
-    for p in fitter.phot:
-        g[f"norm_{p.name}"] = np.median(p.flux)
-        g[f"lnjit_{p.name}"] = np.log(0.1 * np.median(p.err))
+    g = fill_guess(fitter, g, strict=False)
 
-    # random search over light-curve shape (rsum, k, cosi, J_band)
+    # random search over light-curve shape (rsum, k, cosi, J)
     bands = sorted({p.band for p in fitter.phot})
+    jnames = {b: [n for n in fitter.names if n == f"J_{b}" or
+                  any(n == f"J_{s.name}" for s in fitter.phot if s.band == b)] for b in bands}
     best_lp, best_g = -np.inf, None
     for _ in range(n_random):
         trial = dict(g)
@@ -158,19 +464,20 @@ def initial_guess(fitter: fit.EBFitter, P, t0=None, e=0.0, omega_deg=90.0,
         trial["k"] = rng.uniform(0.3, 1.3)
         trial["cosi"] = rng.uniform(0, min(0.99, 1.1 * trial["rsum"]))
         for b in bands:
-            trial[f"J_{b}"] = rng.uniform(0.05, 1.5)
+            J = rng.uniform(0.05, 1.5)
+            for n in jnames[b]:
+                trial[n] = J
             if fitter.bands[b].fit_l3:   # draw from the prior, inside the bounds
                 bs = fitter.bands[b]
                 lo, hi = fit.L3_RANGE
                 trial[f"l3_{b}"] = float(np.clip(rng.normal(bs.l3, bs.l3_sigma),
                                                  lo + 1e-6, hi - 1e-6))
-            if fitter.bands[b].fit_ld:   # start from the config values
-                u1, u2 = fitter.bands[b].ld1
-                trial[f"q1_{b}"] = min(0.99, max(0.01, (u1 + u2) ** 2))
-                trial[f"q2_{b}"] = min(0.99, max(0.01, u1 / (2 * (u1 + u2))))
         lp = fitter.log_prob(fitter.initial_vector(trial))
         if lp > best_lp:
             best_lp, best_g = lp, trial
+    for b in bands:      # band-level aliases, so per-set parameters can start from them later
+        if jnames[b]:
+            best_g.setdefault(f"J_{b}", float(np.median([best_g[n] for n in jnames[b]])))
     return best_g
 
 
@@ -597,9 +904,36 @@ def rv_outlier_summary(fitter, p):
     return dict(rv_points_outliers=n, rv_points=int(np.isfinite(po).sum()))
 
 
-def run(fitter, guess, outdir: Path, mcmc: dict, label="", theta_map=None):
+def photometry_summary(fitter, p):
+    """Per data set: points, eclipse windows, rms of the residuals [ppt],
+    jitter, J, l3, normalisation (1 for eclipse-window sets: each window has
+    its own baseline), exposure time and sub-samples. Printed and returned
+    for summary.json."""
+    rows = {}
+    for s in fitter.phot:
+        r = s.flux - fitter.model_flux(p, s)
+        rows[s.name] = dict(
+            band=s.band, n=int(len(s.t)),
+            n_windows=int(np.unique(s.win[s.win >= 0]).size) if s.windowed else 0,
+            rms_ppt=float(1e3 * np.std(r)), jitter_ppt=float(1e3 * np.exp(p[f"lnjit_{s.name}"])),
+            J=float(fitter.surface_brightness_ratio(p, s)), l3=float(fitter.third_light(p, s)),
+            norm=float(fitter.norm(p, s)), exptime_s=float(86400 * s.texp), nsub=int(s.nsub))
+    if len(rows) > 1:
+        print("  set              N  windows  rms[ppt]  jit[ppt]     J       l3")
+        for n, d in rows.items():
+            print(f"  {n:12s} {d['n']:6d} {d['n_windows']:6d} {d['rms_ppt']:9.3f} {d['jitter_ppt']:9.3f}"
+                  f" {d['J']:8.4f} {d['l3']:+8.4f}")
+    return rows
+
+
+def run(fitter, guess, outdir: Path, mcmc: dict, label="", theta_map=None, extra=None,
+        marginalise_baselines=False):
     """MAP fit (skipped if theta_map is given), then MCMC (skipped if
-    mcmc['nsteps'] == 0), then plots + summary."""
+    mcmc['nsteps'] == 0), then plots + summary (plus the dict `extra`).
+    marginalise_baselines: sample the posterior marginalised over the
+    eclipse-window baseline coefficients (fit.EBFitter.marginalise_baselines)
+    instead of the profile posterior; the MAP fit (least squares) is always on
+    the profile, which is a fine starting point."""
     outdir.mkdir(parents=True, exist_ok=True)
     theta0 = (np.asarray(theta_map, float) if theta_map is not None
               else fitter.optimise(fitter.initial_vector(guess)))
@@ -611,6 +945,9 @@ def run(fitter, guess, outdir: Path, mcmc: dict, label="", theta_map=None):
         flat = theta0[None, :]
         tau = np.full(len(fitter.names), np.nan)
     else:
+        if marginalise_baselines and fitter._win:
+            fitter.marginalise_baselines = True
+            print("  MCMC: eclipse-window baselines marginalised (log det term included)")
         sampler = fitter.sample(theta0, nwalkers=mcmc.get("nwalkers"), nsteps=mcmc["nsteps"])
         flat = sampler.get_chain(discard=mcmc["burn"], thin=mcmc["thin"], flat=True)
         try:
@@ -628,17 +965,151 @@ def run(fitter, guess, outdir: Path, mcmc: dict, label="", theta_map=None):
                    derived=fit.summarise(der))
     summary.update(rv_swap_summary(fitter, p_med))
     summary.update(rv_outlier_summary(fitter, p_med))
+    summary["photometry"] = photometry_summary(fitter, p_med)
+    summary["limb_darkening_fit"] = ld_summary(fitter, p_med)
+    summary["marginalise_baselines"] = bool(fitter.marginalise_baselines)
+    summary.update(extra or {})
     (outdir / "summary.json").write_text(json.dumps(summary, indent=2))
     np.savez_compressed(outdir / "chain.npz", flat=flat, names=np.array(fitter.names),
                         **{f"derived_{k}": v for k, v in der.items()})
     plots.light_curves(fitter, p_med, outdir / "light_curves.png", label)
     plots.eclipse_zoom(fitter, p_med, outdir / "eclipse_zoom.png", label)
-    for s in fitter.phot:    # the exact (detrended, trimmed) photometry that was fitted
-        pd.DataFrame(dict(time_btjd=s.t, flux=s.flux, flux_err=s.err,
-                          model=fitter.model_flux(p_med, s))).to_csv(
-            outdir / f"fitted_phot_{s.name}.csv", index=False)
+    for b in dict.fromkeys(s.band for s in fitter.phot):
+        # the exact photometry that was fitted (detrended and trimmed; raw flux in
+        # eclipse windows), one file per band, with the model and its baseline
+        parts = []
+        for s in fitter.phot:
+            if s.band != b:
+                continue
+            m0, base = fitter.components(p_med, s)
+            parts.append(pd.DataFrame(dict(set=s.name, time_btjd=s.t, flux=s.flux, flux_err=s.err,
+                                           model=base * m0, baseline=base, eclipse_model=m0,
+                                           win=s.win if s.win is not None else -1)))
+        sets_b = [s.name for s in fitter.phot if s.band == b]
+        name = sets_b[0] if len(sets_b) == 1 else b
+        pd.concat(parts).to_csv(outdir / f"fitted_phot_{name}.csv", index=False)
     if fitter.rv is not None:
         plots.rv_curve(fitter, p_med, outdir / "rv_curve.png", label)
     if len(flat) > 100:
         plots.corner_plot(der, outdir / "corner_absolute.png")
     return summary
+
+
+# ------------------------------------------------------------------ jackknife
+JACKKNIFE_KEYS = ("r1", "r2", "k", "R1", "R2", "M1", "M2")
+
+
+def set_sector(name):
+    """TESS sector of a set named like '<prefix>_s<sector>', else None."""
+    import re
+    m = re.search(r"_s(\d+)$", name)
+    return int(m.group(1)) if m else None
+
+
+def sector_groups(sector_times: dict, n_groups=None, gap_days=75.0, min_groups=3, max_groups=8,
+                  default_groups=4):
+    """Split sectors into contiguous groups (in time) for the jackknife.
+
+    sector_times: {sector: (first time, last time)}. With n_groups None the
+    sectors are split at gaps of more than gap_days between consecutive
+    sectors (i.e. by observing season, roughly TESS year), if that gives
+    min_groups..max_groups groups; otherwise (or with n_groups given) into
+    n_groups (default default_groups) contiguous groups of as equal a number
+    of sectors as possible, never more groups than sectors.
+    Returns (list of lists of sectors, description of the rule used)."""
+    secs = sorted(sector_times, key=lambda s: sector_times[s][0])
+    if not secs:
+        return [], "no sectors"
+    if n_groups is None:
+        groups = [[secs[0]]]
+        for a, b in zip(secs[:-1], secs[1:]):
+            if sector_times[b][0] - sector_times[a][1] > gap_days:
+                groups.append([])
+            groups[-1].append(b)
+        if min_groups <= len(groups) <= max_groups:
+            return groups, f"observing seasons (gaps > {gap_days:g} d between sectors)"
+        n_groups = default_groups
+    n = int(min(max(n_groups, 1), len(secs)))
+    return [list(map(int, g)) for g in np.array_split(np.array(secs), n)], \
+        f"{n} contiguous groups of sectors"
+
+
+def subset_fitter(fitter: fit.EBFitter, keep_sets):
+    """A fitter with the same settings (bands, priors, RVs, flags) but only
+    the photometric sets named in keep_sets."""
+    import copy
+    import dataclasses
+    phot = [s for s in fitter.phot if s.name in set(keep_sets)]
+    bands = {b: copy.deepcopy(fitter.bands[b]) for b in {s.band for s in phot}}
+    return dataclasses.replace(fitter, phot=phot, bands=bands)
+
+
+def subset_start(sub: fit.EBFitter, p_full: dict):
+    """Starting dict for a subset fitter from a solution of the full one: a
+    band that had J (or l3) per set but has one set left gets the band-level
+    parameter from the median of its sets' values."""
+    g = dict(p_full)
+    for b in sub.bands_present:
+        for pre in ("J_", "l3_"):
+            vals = [p_full[f"{pre}{s.name}"] for s in sub.phot
+                    if s.band == b and f"{pre}{s.name}" in p_full]
+            if vals and f"{pre}{b}" not in g:
+                g[f"{pre}{b}"] = float(np.median(vals))
+    return fill_guess(sub, g)
+
+
+def jackknife_statistics(values, weights=None):
+    """Scatter of one quantity over G independent groups (each fitted
+    alone). sd: their standard deviation (the error of one group's fit).
+    err_jackknife: the error of the all-data value implied by that scatter,
+    sqrt(sum_g w_g (x_g - xbar_w)^2 / (G - 1)) with w_g = n_g / sum n (n_g:
+    points per group) and xbar_w the weighted mean; for equal groups it is
+    sd / sqrt(G)."""
+    x = np.asarray(values, float)
+    G = x.size
+    w = np.ones(G) if weights is None else np.asarray(weights, float)
+    w = w / w.sum()
+    if G < 2:
+        return dict(n_groups=G, mean=float(x.mean()) if G else np.nan, sd=np.nan, err_jackknife=np.nan)
+    xw = float(np.sum(w * x))
+    return dict(n_groups=G, mean=float(x.mean()), weighted_mean=xw, sd=float(np.std(x, ddof=1)),
+                err_jackknife=float(np.sqrt(np.sum(w * (x - xw) ** 2) / (G - 1))))
+
+
+def jackknife_fit(fitter: fit.EBFitter, theta_full, groups, band="TESS", keep_other_phot=False,
+                  verbose=True):
+    """MAP fit (least squares) of the RVs plus each group of `band` sectors
+    alone (other photometry, e.g. Gaia G, only with keep_other_phot),
+    started from the all-data solution theta_full.
+    Returns {'groups': [dict(sectors, sets, n_points, values)], 'stats':
+    {key: jackknife_statistics}, 'full': values of the all-data fit}."""
+    p_full = fitter.unpack(np.asarray(theta_full, float))
+
+    def values(f, p):
+        d = fit.derived_samples(f, np.array([[p[n] for n in f.names]]))
+        out = {k: float(np.ravel(d[k])[0]) for k in JACKKNIFE_KEYS if k in d}
+        out["k"] = float(p["k"])
+        return out
+
+    rows = []
+    for i, secs in enumerate(groups):
+        names = [s.name for s in fitter.phot
+                 if (s.band == band and set_sector(s.name) in secs)
+                 or (keep_other_phot and s.band != band)]
+        n_pts = int(sum(len(s.t) for s in fitter.phot if s.name in names and s.band == band))
+        if not any(s.band == band for s in fitter.phot if s.name in names):
+            continue
+        sub = subset_fitter(fitter, names)
+        th = sub.optimise(sub.initial_vector(subset_start(sub, p_full)), verbose=False)
+        v = values(sub, sub.unpack(th))
+        rows.append(dict(group=i + 1, sectors=[int(s) for s in secs], sets=names, n_points=n_pts,
+                         values=v))
+        if verbose:
+            print(f"  group {i + 1} (sectors {', '.join(map(str, secs))}; {n_pts} points): "
+                  + ", ".join(f"{k} {v[k]:.5f}" for k in JACKKNIFE_KEYS))
+    stats = {}
+    if rows:
+        w = [r["n_points"] for r in rows]
+        for k in JACKKNIFE_KEYS:
+            stats[k] = jackknife_statistics([r["values"][k] for r in rows], w)
+    return dict(groups=rows, stats=stats, full=values(fitter, p_full))

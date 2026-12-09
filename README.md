@@ -69,6 +69,7 @@ which is only ~22 autocorrelation times: use the longer default for real fits.
 | 3 | `03_download_tess.py` | `data/epochs/<id>_tess.csv` |
 | 4 | `04_fit_system.py --id <id>` | `results/<id>/`: see "Fitting a system" below |
 | 5 | `05_mass_radius_plot.py --isochrone iso.csv` | mass-radius diagram and radius offsets from the model |
+| 6 | `06_sector_jackknife.py --id <id>` | `results/<id>/jackknife.json`: realistic radius errors from the scatter between groups of TESS sectors (see below) |
 
 Tip: set `RELEASE = "gaiadr3"` in `config.py` to test steps 0-4 on DR3 first.
 DR3 has epoch photometry but no epoch RVs, so masses then come from priors on
@@ -90,6 +91,80 @@ Flags beyond the basics (`--no-tess`, `--bands`, `--nsteps`, `--burn`):
 | `--fit-l3 <bands>` | Free third light for the listed bands, e.g. crowded TESS apertures, with a Gaussian prior (mean `THIRD_LIGHT`, sigma `THIRD_LIGHT_PRIOR_SIGMA` = 0.05) |
 | `--detrend-window <days>` | Width of the TESS detrending window (default `min(1, 0.3 P)`) |
 | `--no-refine-period` | Keep the Gaia period instead of refining it from the photometry |
+| `--ld-law power2\|quad` | Limb-darkening law (default `config.LD_LAW = "power2"`). Power-2 coefficients come from Claret & Southworth (2022, A&A 664, A128; 2023, A&A 674, A63) at each star's Teff and log g; `quad` uses the `config.LIMB_DARKENING` placeholders |
+| `--ld-prior <bands>` | Bands whose power-2 LD is fitted per star (Maxted's h1, h2, in the box 0 < h1 < 1, 0 < h2 < 1.5) with Gaussian priors (`LD_PRIOR_SIGMA`) on the tabulated values (default `TESS`); other bands keep the tabulated values fixed. `--ld-prior` with no bands fixes all |
+| `--teff <K>` | System Teff for the LD tables (default: from Gaia BP-RP via the Mamajek dwarf sequence; the secondary's Teff follows from the fitted surface-brightness ratio) |
+| `--baseline-deg <n>` | Degree of the local baseline fitted to the raw TESS flux around each eclipse (default 2; see below). `0`: fit the detrended flux instead, as before |
+| `--no-j-per-set` | One surface-brightness ratio for all TESS sectors instead of one per sector |
+| `--l3-per-set <bands>` | Third light per data set (TESS: per sector) with a Gaussian prior of width `L3_SET_PRIOR_SIGMA` (0.02) around the band value |
+
+TESS is split into one data set per sector (`tess_s<N>`), each with its own
+jitter, and by default its own surface-brightness ratio `J_tess_s<N>` (spots
+change it from sector to sector). Only the eclipses are fitted: around each
+eclipse (a window of 2 x (r1 + r2) in projected separation) the model is
+fitted to the raw PDCSAP flux multiplied by a polynomial in time whose
+coefficients are solved by weighted linear least squares at every likelihood
+evaluation (variable projection), so the eclipse baselines don't depend on
+any detrending. Points outside the windows are not used at all: the model has
+no ellipsoidal, reflection or beaming terms, so they carry no information on
+the radii, and sharing a jitter with the raw in-eclipse points they would
+misweight the eclipses. Eclipses without 10 out-of-eclipse points on both
+sides (cut by data gaps) are dropped and listed. If a sector's windows hold
+only primaries or only secondaries, the fit warns: its `J_tess_s<N>` then
+rests on one eclipse depth, and with `--l3-per-set` J and l3 of that sector
+are separated only by the l3 prior. `summary.json` lists the primary and
+secondary windows per sector under `eclipse_windows`.
+
+The baselines are profiled out in the best fit and marginalised (exact
+Gaussian integral over the coefficients, flat priors) in the MCMC
+(`config.MARGINALISE_BASELINES_MCMC`). The best fit uses a trust-region
+least-squares optimiser (`EBFitter.optimise`, `method="lsq"`; Powell is still
+available) and caches the eclipse geometry, so per-sector parameters cost
+little: the CM Dra best fit (25 sectors, 75k points, 69 parameters) takes
+~2-3 min instead of hours. Plots combine all sectors of a band;
+`summary.json` lists per-set J, l3, rms, jitter and exposure time under
+`photometry`.
+
+**Exposure time.** TESS 2-min data are smeared over the 2-min exposure;
+ignoring that makes r1, r2 ~0.05% too large. The model is averaged over each
+exposure: the cadence is the median time step of each sector, and the
+model uses `EXPOSURE_SUBSAMPLES_PER_120S` = 5 sub-samples per 120 s (9 for
+200 s, 75 for 30-min FFIs) and none for 20-s data or Gaia
+(`EXPOSURE_UNSMEARED_MAX_S`). Only exposures that can overlap an eclipse are
+supersampled, on a fine grid in orbital phase, so it costs little time.
+
+**Limb-darkening centres.** The power-2 coefficients are looked up first at
+the log g and J of the starting guess, then again at the MAP solution; if any
+moved by more than `LD_REFRESH_SIGMA` (0.25) prior widths, the priors (and
+fixed values) are updated and the MAP fit is repeated once. The changes are
+printed and stored in `summary.json` (`limb_darkening`). A Teff or log g
+outside the tables (or in a hole at the end of a grid row) is clamped to the
+nearest valid grid point with a WARNING instead of stopping the run
+(`ld_table_clamped` in `summary.json`). The fitted and tabulated h1, h2, c
+and alpha of each star are under `limb_darkening_fit`.
+
+**Realistic errors (step 6).** With ~80k TESS points the MCMC errors on the
+radii are formal ones and far too small: spots, residual systematics and
+limb darkening are not white noise. Run
+
+```bash
+python scripts/06_sector_jackknife.py --id <id>             # groups by observing season
+python scripts/06_sector_jackknife.py --id <id> --groups 5  # 5 contiguous groups of sectors
+```
+
+It builds the same fitter as step 4 (it accepts all of step 4's flags), fits
+all data, then fits the RVs plus each group of TESS sectors alone
+(least-squares MAP; Gaia photometry only with `--with-gaia-phot`). By default
+the sectors are grouped by observing season (split at gaps longer than
+`JACKKNIFE_GAP_DAYS` = 75 d, roughly TESS years) if that gives 3-8 groups,
+else into `JACKKNIFE_GROUPS` = 4 contiguous groups. It prints a table and
+writes `results/<id>/jackknife.json` with, for r1, r2, k, R1, R2, M1 and M2,
+each group's value, the standard deviation over the groups and the jackknife
+error of the all-data value, sqrt(sum_g w_g (x_g - mean)^2 / (G - 1)) with
+w_g each group's share of the points (sd / sqrt(G) for equal groups). Quote
+the larger of the jackknife and MCMC errors for the radii. The RVs are shared
+by all groups, so the mass scatter only reflects the inclination: the mass
+errors still come from the MCMC.
 
 Recommended workflow: run with `--map-only` first, inspect
 `light_curves.png`, `eclipse_zoom.png` and `rv_curve.png`, and only then run
@@ -106,7 +181,8 @@ Each system writes to `results/<source_id>/`:
 | `eclipse_zoom.png` | Binned residuals around each eclipse |
 | `rv_curve.png` | RV curves; Gaia RV label swaps are marked with black x |
 | `corner_absolute.png` | Corner plot of the absolute parameters (full MCMC only) |
-| `fitted_phot_*.csv` | Fitted (detrended, trimmed) photometry with the model flux, one file per data set |
+| `fitted_phot_*.csv` | Fitted photometry (TESS: the raw flux in the eclipse windows; trimmed and detrended with `--baseline-deg 0`) with the model, its baseline and the set name, one file per band |
+| `jackknife.json` | From step 6: per-group radii and masses, their scatter and jackknife errors |
 
 With `--map-only` the chain file holds only the best-fit vector, and there is no corner plot.
 
@@ -132,12 +208,13 @@ as a sanity check before any MCMC. Output: `results/quicklook.png`.
 
 ## The model
 
-Two spherical, limb-darkened (quadratic) stars on a Keplerian orbit, fitted
+Two spherical, limb-darkened (power-2 or quadratic) stars on a Keplerian orbit, fitted
 jointly to all photometry and both stars' RVs with `emcee`. Free parameters:
 P, t0, √e cos ω, √e sin ω, cos i, r1+r2, k = r2/r1, a surface-brightness ratio
 per band, and K1, K2, γ, plus a normalisation and a jitter term per data set.
 The occulted flux is computed by integrating the fully covered part
-analytically and the partly covered ring numerically; it is accurate to ~4e-5.
+analytically and the partly covered ring numerically (20 tanh-sinh nodes);
+it is accurate to ~2e-9 for both laws.
 
 **Limits (deliberate, to keep it understandable):** no tidal distortion,
 reflection, beaming, spots or light-travel time. Restrict to well-detached
@@ -153,8 +230,9 @@ cross-check of a few systems against JKTEBOP would make a good thesis section.
 2. **Radius ratio vs light ratio degeneracy** for partial eclipses: k and J trade
    off. A spectroscopic light ratio (from the RVS line depths) as a prior is the
    standard fix and would be a good addition.
-3. **Limb darkening** values in `config.py` are placeholders. Interpolate Claret
-   tables (Gaia G and TESS bands) at each star's Teff/log g once you have them.
+3. **Limb darkening.** For near-total eclipses of similar stars, LD, k and l3
+   are degenerate: free LD goes unphysical. The power-2 tables
+   (`ebfit/ld.py`) give priors; check the fitted h1, h2 against them.
 4. **Third light.** TESS pixels are 21″; check neighbours (03 warns you) and fit
    or fix `THIRD_LIGHT`. A fitted l3 has a Gaussian prior of width
    `THIRD_LIGHT_PRIOR_SIGMA` (0.05: PDCSAP is already crowding-corrected);
@@ -170,6 +248,8 @@ cross-check of a few systems against JKTEBOP would make a good thesis section.
    residuals.
 8. **Convergence.** The fit prints chain length / autocorrelation time; aim for
    more than 50.
+9. **Formal errors.** The MCMC radius errors from tens of thousands of TESS
+   points are far too small. Use the sector jackknife (step 6).
 
 ## Suggested plan
 
