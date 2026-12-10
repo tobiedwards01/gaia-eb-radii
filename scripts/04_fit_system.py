@@ -59,8 +59,10 @@ def make_parser():
                     help="bands with third light per data set (TESS: per sector), Gaussian "
                          "prior of width config.L3_SET_PRIOR_SIGMA around the band value "
                          "(default: config.L3_PER_SET_BANDS, plus TESS when any sector has "
-                         "CROWDSAP < config.CROWDSAP_WARN and config.L3_PER_SET_IF_CROWDED; "
-                         "give the flag with no bands for none)")
+                         "CROWDSAP < config.CROWDSAP_WARN and config.L3_PER_SET_IF_CROWDED, or "
+                         "when the Gaia l3 prior is in use and config.L3_PER_SET_WITH_GAIA_PRIOR; "
+                         "give the flag with no bands for none: with the Gaia prior each sector "
+                         "then has l3 = l3_implied + one common offset)")
     ap.add_argument("--ld-i0-min", type=float, nargs="?", const=config.LD_I0_MIN,
                     default=config.LD_I0_MIN if config.LD_I0_CONSTRAIN else None,
                     help="limit the fitted power-2 limb intensity I(0) = h1 - h2 to >= this "
@@ -82,22 +84,32 @@ def make_parser():
                          "(many TESS sectors), 1 for small ones; 1 forces serial")
     ap.add_argument("--mcmc-procs", type=int, default=None,
                     help="cap on the MCMC worker processes (default: cores - 1, at most nwalkers / 2)")
+    ap.add_argument("--no-gaia-l3-prior", action="store_true",
+                    help="do not use the Gaia DR3 neighbours for the TESS third-light prior "
+                         "(ebfit/contamination.py, config.L3_PRIOR_FROM_GAIA): fall back to the "
+                         "CROWDSAP-based prior around 0")
     ap.add_argument("--no-systematics", action="store_true",
                     help="skip the systematics block (MAP refits with TESS l3 fixed at 0, and with "
                          "LD fixed at the table values; summary.json 'systematics')")
     return ap
 
 
-def default_l3_per_set(crowding):
+def default_l3_per_set(crowding, gaia_prior=False):
     """Bands with third light per data set by default: config.L3_PER_SET_BANDS,
     plus TESS when any sector's CROWDSAP < config.CROWDSAP_WARN (and
-    config.L3_PER_SET_IF_CROWDED). crowding: pipeline.crowding_summary."""
+    config.L3_PER_SET_IF_CROWDED), or when the Gaia l3 prior is in use
+    (gaia_prior, and config.L3_PER_SET_WITH_GAIA_PRIOR). crowding:
+    pipeline.crowding_summary."""
     bands = list(config.L3_PER_SET_BANDS)
     cmin = np.nanmin([c["crowdsap"] for c in crowding.values()] or [np.nan]) if crowding else np.nan
     if config.L3_PER_SET_IF_CROWDED and cmin < config.CROWDSAP_WARN and "TESS" not in bands:
         bands.append("TESS")
         print(f"  crowded (CROWDSAP down to {cmin:.3f}): TESS third light per sector "
               "(config.L3_PER_SET_IF_CROWDED; --l3-per-set with no bands to switch off)")
+    if gaia_prior and getattr(config, "L3_PER_SET_WITH_GAIA_PRIOR", False) and "TESS" not in bands:
+        bands.append("TESS")
+        print("  Gaia l3 prior: TESS third light per sector around each sector's l3_implied "
+              "(config.L3_PER_SET_WITH_GAIA_PRIOR; --l3-per-set with no bands for one common offset)")
     return bands
 
 
@@ -140,8 +152,15 @@ def prepare(args):
             f" ({'from the FITS headers' if from_hdr == len(df) else 'median time step' if not from_hdr else 'headers / median time step'}; "
             "model averaged over the exposure, see config.EXPOSURE_*)")
         crowding = pipeline.crowding_summary(phot["tess"], warn_below=config.CROWDSAP_WARN)
-    if args.l3_per_set is None:   # default: per-sector TESS l3 for crowded targets
-        args.l3_per_set = default_l3_per_set(crowding)
+    l3_prior = None
+    if use_tess and getattr(config, "L3_PRIOR_FROM_GAIA", False) and \
+            not getattr(args, "no_gaia_l3_prior", False):
+        # physically based per-sector l3 prior from the Gaia DR3 neighbours in the aperture
+        phot["tess"], l3_prior = pipeline.gaia_l3_prior(
+            phot["tess"], raw_dir if raw_dir.exists() else None, sid, config,
+            cache_dir=getattr(config, "L3_GAIA_CACHE_DIR", config.DATA))
+    if args.l3_per_set is None:   # default: per-sector TESS l3 for crowded targets / Gaia prior
+        args.l3_per_set = default_l3_per_set(crowding, gaia_prior=l3_prior is not None)
 
     # ------------------------------------------------------------------ priors
     priors = {}
@@ -328,16 +347,33 @@ def prepare(args):
                   + f" (if SPOC's subtracted contamination were not there at all: {implied:+.4f}; "
                   "negative: SPOC over-subtracted)")
             for sec, c in crowding.items():
-                l3v = l3s.get(f"l3_tess_s{sec}", l3s.get("l3_TESS"))
+                s = next((s for s in fitter.phot if s.name == f"tess_s{sec}"), None)
+                l3v = float(fitter.third_light(pm, s)) if s is not None else \
+                    l3s.get(f"l3_tess_s{sec}", l3s.get("l3_TESS"))   # the l3 the sector's model used
                 if l3v is not None and np.isfinite(c["crowdsap"]):
                     c["l3_map"] = l3v
                     c["contamination_implied"] = float(pipeline.contamination_fraction(c["crowdsap"], l3v))
+                g = (l3_prior or {}).get("per_sector", {}).get(int(sec))
+                if g is not None:   # Gaia-based values beside the fitted ones
+                    c.update(C_true_gaia=g["C_true"], C_true_gaia_sigma=g["C_sigma"],
+                             l3_implied_gaia=g["l3_implied"], l3_gaia_prior_sigma=g["prior_sigma_total"])
+                    if l3v is not None:
+                        g["l3_map"] = l3v
+                        g["pull"] = float((l3v - g["l3_implied"]) / g["prior_sigma_total"])
         extra["tess_crowding"] = dict(per_sector=crowding, l3_map=l3s)
+    if l3_prior is not None:
+        pulls = [v["pull"] for v in l3_prior["per_sector"].values() if "pull" in v]
+        if pulls:
+            print(f"  TESS l3 at the MAP vs the Gaia l3 prior: (l3 - l3_implied) / sigma from "
+                  f"{min(pulls):+.1f} to {max(pulls):+.1f}"
+                  + (f" (common offset l3_TESS {pm['l3_TESS']:+.4f})" if "l3_TESS" in pm else ""))
+        extra["tess_l3_prior"] = l3_prior
     extra["options"] = dict(ld_law=args.ld_law, ld_prior=args.ld_prior, baseline_deg=args.baseline_deg,
                             ld_i0_min=args.ld_i0_min, window_inflate=args.window_inflate,
                             min_side=args.min_side,
                             j_per_set=not args.no_j_per_set, l3_per_set=args.l3_per_set,
                             fit_l3=args.fit_l3, fit_ld=args.fit_ld,
+                            gaia_l3_prior=l3_prior is not None,
                             marginalise_baselines_mcmc=bool(windowed and config.MARGINALISE_BASELINES_MCMC))
     return dict(fitter=fitter, guess=guess, theta_map=theta_map, extra=extra, out=out,
                 label=f"Gaia {sid}", sid=sid)

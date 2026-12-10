@@ -131,6 +131,30 @@ CROWDSAP_WARN = 0.9
 # sector. On 2054464556287815168 (CROWDSAP 0.53-0.63) per-sector l3 (-0.015 to
 # -0.099) raised 2 ln L by ~10800 for 6 more parameters over one band l3.
 L3_PER_SET_IF_CROWDED = True
+# Physically based TESS third-light prior (ebfit/contamination.py; driver
+# --no-gaia-l3-prior to switch off). Per sector, the true contamination
+# C_true of the SPOC aperture is computed from the Gaia DR3 neighbours (proper
+# motions to the sector's mid-time, the APERTURE WCS and mask, TIC-8 T mags,
+# a Gaussian PSF matched to FLFRCSAP), and l3_implied = CROWDSAP / (1 -
+# C_true) - 1. Each sector's l3 then has a prior around l3_implied + a common
+# offset l3_TESS: the offset's width is the error shared by all sectors (T
+# mags, PSF shape), the per-sector width the independent rest (pointing,
+# field-dependent PSF), each at least the floor below (unmodelled: SPOC
+# background errors, sources below Gaia's limit, the PRF's far wings). Without
+# a result (offline, no light-curve files) the CROWDSAP-based prior is used.
+# CM Dra: C_true 1.7-2.6% (the white dwarf ~1.5-2%, a G 17 background star
+# 0.4%) vs SPOC's 2.5-3.2%, so l3_implied -0.001 to -0.011.
+L3_PRIOR_FROM_GAIA = True
+L3_GAIA_SEARCH_ARCMIN = 2.5
+L3_GAIA_TIMEOUT_S = 60.0
+L3_GAIA_SIGMA_FLOOR = 0.005       # common part
+L3_GAIA_SET_SIGMA_FLOOR = 0.003   # per sector
+L3_GAIA_CACHE_DIR = DATA          # gaia_neighbours_<id>_r<radius>_cache.csv (gitignored)
+# ... and with that prior TESS third light is fitted per sector by default:
+# CROWDSAP and the aperture change from sector to sector and so does
+# l3_implied (CM Dra: -0.001 to -0.011), while the common offset carries the
+# shared error once, so 25 sectors do not average it down.
+L3_PER_SET_WITH_GAIA_PRIOR = True
 # The MCMC samples the posterior marginalised over those baseline
 # coefficients (exact Gaussian integral, flat priors); the MAP fit profiles them.
 MARGINALISE_BASELINES_MCMC = True
@@ -160,6 +184,9 @@ THIRD_LIGHT_PRIOR_SIGMA = 0.05
 # at the table values (with l3 = 0 the LD ran away to I(0) ~ -0.35 to fake
 # the dilution); likewise 1865220153958197504 (l3 = -0.064, CROWDSAP 0.95, 2 ln
 # L +990). Where l3 is not needed it stays near 0 (two targets: -0.006).
+# With the Gaia l3 prior (L3_PRIOR_FROM_GAIA) l3_TESS is the common offset
+# from the per-sector l3_implied, and THIRD_LIGHT / --fit-l3 with no bands
+# fix that offset (so l3 = l3_implied per sector, not 0).
 FIT_L3_BANDS = ("TESS",)
 # Model outlying epoch RVs (free fraction f_out_rv, see ebfit/fit.py) instead
 # of letting a few wild Gaia RVs inflate the RV jitter and so K1, K2 errors.

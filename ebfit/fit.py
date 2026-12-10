@@ -21,6 +21,13 @@ Optional, per band (BandSettings):
                                prior of width l3_set_sigma around the band value,
                                fixed or l3_<band>): crowding corrections differ
                                between sectors
+    With BandSettings.l3_from_gaia, sets with a Gaia-based third light
+    (PhotSet.l3_gaia, l3_gaia_sigma: ebfit.contamination) use it: l3_<band>
+    is then a common OFFSET from those values (prior: centre l3, width
+    l3_sigma = the part of the error shared by all sectors); a per-set
+    l3_<set> has a Gaussian prior of width l3_gaia_sigma (the independent
+    part) around l3_gaia + offset; without per-set l3, set s has l3 =
+    l3_gaia(s) + offset (or + the fixed l3).
     limb darkening (fit_ld), law ld_law = "quad" or "power2":
       shared by both stars:    q1_<band>, q2_<band> (quad, Kipping 2013) or
                                h1_<band>, h2_<band> (power-2, Maxted 2018)
@@ -146,6 +153,8 @@ class PhotSet:
     texp: float = 0.0    # exposure (integration) time [d]; the model is averaged over it
     nsub: int = 1        # sub-samples per exposure (1: instantaneous model, e.g. Gaia, TESS 20 s)
     crowdsap: float = float("nan")   # SPOC CROWDSAP of this set (NaN: unknown); sets the per-set l3 bounds/prior
+    l3_gaia: float = float("nan")    # third light implied by Gaia DR3 neighbours (NaN: none), and
+    l3_gaia_sigma: float = float("nan")   # its per-set (independent) error: used with l3_from_gaia
 
     @property
     def windowed(self):
@@ -178,7 +187,8 @@ class BandSettings:
                                  # (if the band has more than one set; else J_<band>)
     l3_per_set: bool = False     # third light l3_<set> per data set
     l3_set_sigma: float = L3_SET_PRIOR_SIGMA
-    baseline_deg: int = 2        # polynomial degree of the eclipse-window baselines
+    l3_from_gaia: bool = False   # sets with a finite PhotSet.l3_gaia take their l3 (prior) from it
+    baseline_deg: int = 2       # polynomial degree of the eclipse-window baselines
     ld_i0_min: float | None = None   # power-2 with fit_ld: wall at I(0) = h1 - h2 >= this
                                  # (see LD_I0_WALL); None: no limit beyond the h box
 
@@ -346,11 +356,34 @@ class EBFitter:
     def surface_brightness_ratio(self, p, s):
         return p[f"J_{s.name}"] if s.band in self._jset else p[f"J_{s.band}"]
 
+    def gaia_l3(self, s):
+        """(l3_gaia, l3_gaia_sigma) of set s if its band uses the Gaia-based
+        third light (l3_from_gaia) and s has one, else None."""
+        if self.bands[s.band].l3_from_gaia and np.isfinite(s.l3_gaia):
+            return float(s.l3_gaia), float(s.l3_gaia_sigma)
+        return None
+
     def third_light(self, p, s):
         b = self.bands[s.band]
         if b.l3_per_set:
             return p[f"l3_{s.name}"]
-        return p[f"l3_{s.band}"] if b.fit_l3 else b.l3
+        base = p[f"l3_{s.band}"] if b.fit_l3 else b.l3
+        g = self.gaia_l3(s)
+        return base + g[0] if g is not None else base
+
+    def l3_set_prior(self, p, s):
+        """(centre, width) of the Gaussian prior on a per-set l3_<set>: around
+        the band value (l3_<band> if fitted, else the fixed l3) with width
+        l3_set_sigma_for(CROWDSAP); with a Gaia-based l3, around l3_gaia + the
+        band value (a common offset) with width l3_gaia_sigma, widened by the
+        common part (l3_sigma) in quadrature when the band offset is fixed."""
+        b = self.bands[s.band]
+        centre = p.get(f"l3_{s.band}", b.l3) if b.fit_l3 else b.l3
+        g = self.gaia_l3(s)
+        if g is None:
+            return centre, b.l3_set_sigma_for(s.crowdsap)
+        sig = g[1] if b.fit_l3 else float(np.hypot(g[1], b.l3_sigma))
+        return centre + g[0], sig
 
     def _losses(self, p, band, t=None, texp=0.0, nsub=1):
         """(loss1, loss2) for all points of the band (cached on the geometry
@@ -501,11 +534,11 @@ class EBFitter:
             if s.fit_l3 and f"l3_{b}" in p:
                 out.append(((p[f"l3_{b}"] - s.l3) / s.l3_sigma, f"l3_{b}"))
             if s.l3_per_set:
-                centre = p.get(f"l3_{b}", s.l3) if s.fit_l3 else s.l3
                 for ps in self.phot:
                     if ps.band == b:
                         n = f"l3_{ps.name}"
-                        out.append(((p[n] - centre) / s.l3_set_sigma_for(ps.crowdsap), n))
+                        centre, sig = self.l3_set_prior(p, ps)
+                        out.append(((p[n] - centre) / sig, n))
             if s.fit_ld and s.ld_prior_sigma is not None:
                 names = s.ld_names(b)
                 c1, c2 = s.ld_prior_space(s.ld1), s.ld_prior_space(s.ld2)
