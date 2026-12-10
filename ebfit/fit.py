@@ -68,6 +68,7 @@ import sys
 import time
 
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import numpy as np
 from scipy.optimize import least_squares, minimize, minimize_scalar
@@ -986,15 +987,42 @@ class EBFitter:
         return np.array([sc.get(n, 1e-3) for n in self.names])
 
     def sample(self, theta0, nwalkers=None, nsteps=5000, progress=True, seed=42,
-               processes=None):
+               processes=None, checkpoint=None, meta=None, converge=True, thin_by=1,
+               min_steps=0, check_every=None):
+        """Ensemble MCMC (emcee) started in a small ball around theta0.
+
+        nsteps: maximum number of steps (with converge=False: exactly this many).
+        checkpoint: path of an HDF5 file (emcee HDFBackend) the chain is written to
+            as it runs. If it already holds a chain from a compatible run (same
+            walkers, dimension, thin_by and `meta`, recorded in <checkpoint>.json),
+            sampling resumes from its last state instead of starting again.
+        converge: stop early once every parameter's autocorrelation time tau is
+            < chain length / MCMC_CONVERGE_NTAU and tau changed by less than
+            MCMC_CONVERGE_DTAU since the previous check (emcee's recommended test).
+        thin_by: store every thin_by-th step only (keeps the file small for large
+            ndim; tau and the chain are then in stored-step units).
+        Returns (sampler, info) with info = dict(converged, steps, stored, resumed,
+        tau, thin_by, history)."""
         import emcee
         ndim = len(theta0)
         nwalkers = nwalkers or max(4 * ndim, 32)
-        rng = np.random.default_rng(seed)
-        p0 = theta0 + self.default_scales() * rng.standard_normal((nwalkers, ndim))
-        for i in range(nwalkers):                       # make sure all start valid
-            while not np.isfinite(self.log_prob(p0[i])):
-                p0[i] = theta0 + self.default_scales() * rng.standard_normal(ndim)
+        backend, resumed = None, False
+        if checkpoint is not None:
+            backend, resumed = _open_checkpoint(checkpoint, nwalkers, ndim, thin_by,
+                                                dict(meta or {}, names=list(self.names)))
+        if resumed:
+            p0 = None
+            print(f"  MCMC: resuming from {checkpoint} at stored step {backend.iteration}", flush=True)
+        else:
+            rng = np.random.default_rng(seed)
+            p0 = theta0 + self.default_scales() * rng.standard_normal((nwalkers, ndim))
+            for i in range(nwalkers):                       # make sure all start valid
+                while not np.isfinite(self.log_prob(p0[i])):
+                    p0[i] = theta0 + self.default_scales() * rng.standard_normal(ndim)
+        # differential-evolution moves mix better than the default stretch move along
+        # the long, curved radius-inclination-ratio degeneracies of eclipse fits (emcee
+        # docs); every move satisfies detailed balance, so the posterior is unchanged
+        moves = [(emcee.moves.DEMove(), 0.8), (emcee.moves.DESnookerMove(), 0.2)]
         import multiprocessing as mp
         global _ACTIVE
         _ACTIVE = self
@@ -1002,6 +1030,8 @@ class EBFitter:
         # default at most cpu_budget() (85% of the logical cores) so the machine stays usable
         nproc = min(cpu_budget(), nwalkers // 2,
                     processes or self.mcmc_processes or 10**6)
+        run = dict(max_steps=nsteps, progress=progress, converge=converge, thin_by=thin_by,
+                   min_steps=min_steps, check_every=check_every)
         if nproc > 1:
             methods = mp.get_all_start_methods()
             if "fork" in methods:
@@ -1012,25 +1042,118 @@ class EBFitter:
             with _windowless_spawn(ctx):
                 pool = ctx.Pool(nproc, **init)
             with pool:
-                sampler = emcee.EnsembleSampler(nwalkers, ndim, _log_prob_active, pool=pool)
-                self._run_mcmc(sampler, p0, nsteps, progress)
+                sampler = emcee.EnsembleSampler(nwalkers, ndim, _log_prob_active, pool=pool,
+                                                moves=moves, backend=backend)
+                info = run_chain(sampler, p0, **run)
         else:
-            sampler = emcee.EnsembleSampler(nwalkers, ndim, self.log_prob)
-            self._run_mcmc(sampler, p0, nsteps, progress)
-        return sampler
+            sampler = emcee.EnsembleSampler(nwalkers, ndim, self.log_prob, moves=moves,
+                                            backend=backend)
+            info = run_chain(sampler, p0, **run)
+        info["resumed"] = resumed
+        return sampler, info
 
-    @staticmethod
-    def _run_mcmc(sampler, p0, nsteps, progress):
-        """emcee's tqdm bar on a terminal; into a file or pipe (batch logs) the bar
-        would write a line per refresh, so print a '[progress]' line every 2% instead."""
-        if not progress or sys.stdout.isatty():
-            sampler.run_mcmc(p0, nsteps, progress=progress)
-            return
-        every = max(1, nsteps // 50)
-        t0 = time.time()
-        for k, _ in enumerate(sampler.sample(p0, iterations=nsteps, progress=False), 1):
-            if k % every == 0 or k == nsteps:
-                print(f"[progress] MCMC step {k} of {nsteps}, {time.time() - t0:.0f} s", flush=True)
+
+# MCMC convergence test (emcee docs, "Saving & monitoring progress"): the chain must
+# be longer than MCMC_CONVERGE_NTAU autocorrelation times for EVERY parameter, and
+# every tau estimate must have changed by less than MCMC_CONVERGE_DTAU (fractional)
+# since the previous check. The emcee docs use 1%, but the tau estimator's own noise
+# is a few per cent for ~50 parameters (a synthetic test sat at length/tau ~ 180 and
+# never met 1%), so 5%: what makes the errors quotable is length >> tau.
+MCMC_CONVERGE_NTAU = 50
+MCMC_CONVERGE_DTAU = 0.05
+
+
+def _open_checkpoint(path, nwalkers, ndim, thin_by, meta):
+    """emcee HDFBackend at `path` plus a JSON sidecar describing the run. Returns
+    (backend, resumed): resumed when the file already holds a chain from a run with
+    the same shape, thin_by and meta; otherwise the file is reset (fresh chain)."""
+    import json as _json
+    import emcee
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    side = path.with_suffix(path.suffix + ".json")
+    want = dict(meta, nwalkers=int(nwalkers), ndim=int(ndim), thin_by=int(thin_by))
+    want = _json.loads(_json.dumps(want, default=str))          # normalise types
+    backend = emcee.backends.HDFBackend(str(path), name="mcmc")
+    resumed = False
+    if path.exists() and side.exists():
+        try:
+            have = _json.loads(side.read_text())
+            resumed = (have == want and backend.initialized and backend.iteration > 0
+                       and backend.shape == (nwalkers, ndim))
+        except Exception:  # noqa: BLE001 - unreadable sidecar or HDF5 file: start again
+            resumed = False
+    if not resumed:
+        if path.exists() and side.exists():
+            print(f"  MCMC: checkpoint {path.name} is from a different run setup; starting a fresh chain",
+                  flush=True)
+        backend.reset(nwalkers, ndim)
+        side.write_text(_json.dumps(want, indent=1))
+    return backend, resumed
+
+
+def run_chain(sampler, p0, max_steps, progress=True, converge=True, thin_by=1,
+              min_steps=0, check_every=None):
+    """Run `sampler` (continuing its backend when p0 is None) until converged or
+    max_steps total steps. Steps count real sampler steps; with thin_by > 1 only
+    every thin_by-th is stored, and tau is in stored-step units. Prints a
+    '[progress]' line at every check (batch logs) or uses tqdm on a terminal
+    when converge=False. Returns dict(converged, steps, stored, tau, thin_by, history)."""
+    thin_by = max(1, int(thin_by))
+    max_stored = int(np.ceil(max_steps / thin_by))
+    done = sampler.iteration                       # stored steps already in the backend
+    if not converge:
+        n = max(0, max_stored - done)
+        if n:
+            if p0 is None:
+                p0 = sampler.get_last_sample()
+            if progress and sys.stdout.isatty():
+                sampler.run_mcmc(p0, n, thin_by=thin_by, progress=True)
+            else:
+                every = max(1, n // 50)
+                t0 = time.time()
+                for k, _ in enumerate(sampler.sample(p0, iterations=n, thin_by=thin_by,
+                                                     store=True, progress=False), 1):
+                    if progress and (k % every == 0 or k == n):
+                        print(f"[progress] MCMC step {(done + k) * thin_by} of {max_stored * thin_by},"
+                              f" {time.time() - t0:.0f} s", flush=True)
+        return dict(converged=None, steps=int(sampler.iteration * thin_by),
+                    stored=int(sampler.iteration), tau=None, thin_by=thin_by, history=[])
+    check = max(1, int(check_every or max(100, max_stored // 100)))   # stored steps
+    min_stored = int(np.ceil(min_steps / thin_by))
+    old_tau, history, converged, tau = None, [], False, None
+    t0 = time.time()
+    state = p0
+    while sampler.iteration < max_stored:
+        n = min(check, max_stored - sampler.iteration)
+        if state is None:                           # continue from the stored last state
+            state = sampler.get_last_sample()
+        for state in sampler.sample(state, iterations=n, thin_by=thin_by, store=True,
+                                    progress=False):
+            pass
+        it = sampler.iteration
+        tau = sampler.get_autocorr_time(tol=0)
+        finite = np.all(np.isfinite(tau))
+        ok_len = finite and bool(np.all(tau * MCMC_CONVERGE_NTAU < it))
+        ok_stable = (finite and old_tau is not None and np.all(np.isfinite(old_tau))
+                     and bool(np.all(np.abs(old_tau - tau) / tau < MCMC_CONVERGE_DTAU)))
+        acc = float(np.mean(sampler.acceptance_fraction))
+        dtau = (float(np.nanmax(np.abs(old_tau - tau) / tau))
+                if old_tau is not None and finite else float("nan"))
+        history.append(dict(stored=int(it), tau_max=float(np.nanmax(tau)), dtau=dtau, acc=acc))
+        if progress:
+            print(f"[progress] MCMC step {it * thin_by} of at most {max_stored * thin_by}:"
+                  f" length/tau_max = {it / np.nanmax(tau):.1f} (need {MCMC_CONVERGE_NTAU}),"
+                  f" tau change {dtau:.1%} (need < {MCMC_CONVERGE_DTAU:.0%}),"
+                  f" acceptance {acc:.2f}, {time.time() - t0:.0f} s", flush=True)
+        if ok_len and ok_stable and it >= min_stored:
+            converged = True
+            break
+        old_tau = tau
+    return dict(converged=converged, steps=int(sampler.iteration * thin_by),
+                stored=int(sampler.iteration),
+                tau=None if tau is None else [float(x) for x in tau],
+                thin_by=thin_by, history=history)
 
 
 _ACTIVE = None

@@ -1324,18 +1324,60 @@ def run(fitter, guess, outdir: Path, mcmc: dict, label="", theta_map=None, extra
         if marginalise_baselines and fitter._win:
             fitter.marginalise_baselines = True
             print("  MCMC: eclipse-window baselines marginalised (log det term included)")
-        sampler = fitter.sample(theta0, nwalkers=mcmc.get("nwalkers"), nsteps=mcmc["nsteps"])
-        flat = sampler.get_chain(discard=mcmc["burn"], thin=mcmc["thin"], flat=True)
+        thin_by = int(mcmc.get("thin_by") or 1)
+        ckpt = (outdir / "chain_checkpoint.h5") if mcmc.get("checkpoint", True) else None
+        meta = dict(mcmc.get("meta") or {}, marginalise_baselines=bool(fitter.marginalise_baselines),
+                    n_phot=[int(len(s.t)) for s in fitter.phot],
+                    n_rv=None if fitter.rv is None else int(len(fitter.rv.t)))
+        sampler, info = fitter.sample(theta0, nwalkers=mcmc.get("nwalkers"), nsteps=mcmc["nsteps"],
+                                      checkpoint=ckpt, meta=meta,
+                                      converge=bool(mcmc.get("converge", True)), thin_by=thin_by,
+                                      min_steps=int(mcmc.get("min_steps") or 0))
+        stored = sampler.iteration
         try:
-            tau = sampler.get_autocorr_time(discard=mcmc["burn"], quiet=True)
+            tau_all = sampler.get_autocorr_time(tol=0)
+        except Exception:  # noqa: BLE001
+            tau_all = np.full(len(fitter.names), np.nan)
+        # burn-in and thinning from tau (stored-step units) unless given explicitly:
+        # discard 3 tau_max, keep every tau_min/2 (emcee docs), never more than half the chain
+        if mcmc.get("burn") is not None:
+            burn = int(np.ceil(mcmc["burn"] / thin_by))
+        elif np.isfinite(tau_all).all():
+            burn = int(np.ceil(3 * np.max(tau_all)))
+        else:
+            burn = stored // 2
+        burn = min(burn, stored // 2)
+        if mcmc.get("thin") is not None:
+            thin = max(1, int(mcmc["thin"]) // thin_by)
+        elif np.isfinite(tau_all).all():
+            thin = max(1, int(0.5 * np.min(tau_all)))
+        else:
+            thin = 1
+        flat = sampler.get_chain(discard=burn, thin=thin, flat=True)
+        try:
+            tau = sampler.get_autocorr_time(discard=burn, quiet=True)
         except Exception:  # noqa: BLE001
             tau = np.full(len(fitter.names), np.nan)
+        mcmc_info = dict(converged=info["converged"], steps=info["steps"], thin_by=thin_by,
+                         stored_steps=int(stored), burn_steps=int(burn * thin_by),
+                         thin_steps=int(thin * thin_by), resumed=bool(info["resumed"]),
+                         nwalkers=int(sampler.nwalkers),
+                         acceptance_mean=float(np.mean(sampler.acceptance_fraction)),
+                         tau_steps={n: float(t * thin_by) for n, t in zip(fitter.names, tau_all)},
+                         convergence_rule=f"length > {fit.MCMC_CONVERGE_NTAU} tau for every parameter,"
+                                          f" tau stable to {fit.MCMC_CONVERGE_DTAU:.0%}",
+                         history=info["history"])
+        if info["converged"] is False:
+            print(f"  WARNING: MCMC NOT converged after {info['steps']} steps"
+                  f" (length/tau_max = {stored / np.nanmax(tau_all):.1f}); errors are provisional."
+                  " Rerun to continue the chain from the checkpoint with a larger --nsteps.")
 
     der = fit.derived_samples(fitter, flat)
     p_med = fitter.unpack(np.median(flat, axis=0))
+    stored_len = (stored - burn) if mcmc["nsteps"] != 0 else 0
     summary = dict(label=label, n_samples=int(len(flat)), map_only=mcmc["nsteps"] == 0,
                    autocorr_time=dict(zip(fitter.names, map(float, tau))),
-                   chain_length_over_tau=float(mcmc["nsteps"] / np.nanmax(tau))
+                   chain_length_over_tau=float(stored_len / np.nanmax(tau))
                    if np.isfinite(tau).any() else float("nan"),
                    fitted=fit.summarise({n: flat[:, i] for n, i in fitter.idx.items()}),
                    derived=fit.summarise(der))
@@ -1344,6 +1386,8 @@ def run(fitter, guess, outdir: Path, mcmc: dict, label="", theta_map=None, extra
     summary["photometry"] = photometry_summary(fitter, p_med)
     summary["limb_darkening_fit"] = ld_summary(fitter, p_med)
     summary["marginalise_baselines"] = bool(fitter.marginalise_baselines)
+    if mcmc["nsteps"] != 0:
+        summary["mcmc"] = mcmc_info
     summary.update(extra or {})
     (outdir / "summary.json").write_text(json.dumps(summary, indent=2))
     np.savez_compressed(outdir / "chain.npz", flat=flat, names=np.array(fitter.names),

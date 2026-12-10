@@ -59,8 +59,8 @@ def simulate(rng, with_tess=True):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--gaia-only", action="store_true")
-    ap.add_argument("--nsteps", type=int, default=4000)
-    ap.add_argument("--burn", type=int, default=1500)
+    ap.add_argument("--nsteps", type=int, default=40000, help="maximum MCMC steps")
+    ap.add_argument("--burn", type=int, default=None, help="default: 3 autocorrelation times")
     args = ap.parse_args()
 
     rng = np.random.default_rng(2026)
@@ -77,7 +77,7 @@ def main():
     guess = pipeline.initial_guess(fitter, P=TRUTH["P"] + 1e-5)
     fitter = pipeline.make_fitter(pipeline.trim_photometry(phot, guess), rv, config)
     summary = pipeline.run(fitter, guess, out,
-                           dict(nsteps=args.nsteps, burn=args.burn, thin=10, nwalkers=None),
+                           dict(config.MCMC, nsteps=args.nsteps, burn=args.burn),
                            label=f"Simulated ({tag})")
 
     print("\nRecovered vs truth:")

@@ -32,7 +32,12 @@ def make_parser():
     ap.add_argument("--no-tess", action="store_true")
     ap.add_argument("--bands", nargs="*", default=["G"], help="Gaia bands to fit (G, BP, RP)")
     ap.add_argument("--nsteps", type=int, default=config.MCMC["nsteps"])
-    ap.add_argument("--burn", type=int, default=config.MCMC["burn"])
+    ap.add_argument("--burn", type=int, default=config.MCMC["burn"],
+                    help="burn-in steps (default: 3 x the longest autocorrelation time)")
+    ap.add_argument("--fixed-steps", action="store_true",
+                    help="run exactly --nsteps MCMC steps instead of stopping at convergence")
+    ap.add_argument("--fresh-chain", action="store_true",
+                    help="discard results/<id>/chain_checkpoint.h5 instead of resuming it")
     ap.add_argument("--detrend-window", type=float, default=None,
                     help="days (default: min(1, 0.3 P), since spots rotate with the orbit)")
     ap.add_argument("--fit-l3", nargs="*", default=list(config.FIT_L3_BANDS),
@@ -457,12 +462,19 @@ def main():
     if args.map_only:
         args.nsteps = 0
     fitter, out = ctx["fitter"], ctx["out"]
+    if args.fresh_chain:
+        for f in (out / "chain_checkpoint.h5", out / "chain_checkpoint.h5.json"):
+            if f.exists():
+                f.unlink()
     if not args.no_systematics:
         print("\nSystematics block:")
         ctx["extra"]["systematics"] = pipeline.systematics_fits(fitter, ctx["theta_map"])
     summary = pipeline.run(fitter, ctx["guess"], out,
                            dict(nsteps=args.nsteps, burn=args.burn, thin=config.MCMC["thin"],
-                                nwalkers=config.MCMC["nwalkers"]),
+                                nwalkers=config.MCMC["nwalkers"], thin_by=config.MCMC["thin_by"],
+                                converge=config.MCMC["converge"] and not args.fixed_steps,
+                                min_steps=config.MCMC["min_steps"],
+                                meta=dict(options=ctx["extra"].get("options"))),
                            label=ctx["label"], theta_map=ctx["theta_map"], extra=ctx["extra"],
                            marginalise_baselines=config.MARGINALISE_BASELINES_MCMC)
 
@@ -471,8 +483,10 @@ def main():
         d = summary["derived"][k]
         print(f"  {k:8s} {d['value']:.4f}  -{d['err_minus']:.4f} +{d['err_plus']:.4f}")
     if not args.map_only:
-        print(f"\nchain length / max autocorrelation time = {summary['chain_length_over_tau']:.1f}"
-              " (aim for > 50; rerun with more --nsteps if lower)")
+        m = summary["mcmc"]
+        print(f"\nMCMC: {m['steps']} steps, {'CONVERGED' if m['converged'] else 'NOT converged' if m['converged'] is False else 'fixed length'};"
+              f" post-burn-in length / max autocorrelation time = {summary['chain_length_over_tau']:.1f}"
+              f", mean acceptance {m['acceptance_mean']:.2f}")
     else:
         print("\n(best fit only: no uncertainties. Rerun without --map-only for the MCMC.)")
     print(f"Outputs in {out}")

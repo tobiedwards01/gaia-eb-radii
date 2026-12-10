@@ -210,4 +210,13 @@ FIT_L3_BANDS = ("TESS",)
 # of letting a few wild Gaia RVs inflate the RV jitter and so K1, K2 errors.
 RV_OUTLIERS = True
 
-MCMC = dict(nsteps=10000, burn=3000, thin=10, nwalkers=None)   # ~15-30 min per system on a laptop
+# MCMC (ebfit/fit.py sample, ebfit/pipeline.py run). The chain runs until converged
+# (length > 50 autocorrelation times for every parameter and tau stable to 1%,
+# checked every ~1% of nsteps) or until nsteps, the MAXIMUM, is reached; it is then
+# flagged unconverged in summary.json["mcmc"]. Burn-in (3 tau_max) and thinning
+# (tau_min / 2) come from tau unless burn / thin are set. The chain is saved as it
+# runs to results/<id>/chain_checkpoint.h5 and a rerun with the same setup resumes
+# it. thin_by stores every 10th step only (a 70-parameter, 280-walker chain would
+# otherwise be ~14 GB at 100k steps).
+MCMC = dict(nsteps=100000, burn=None, thin=None, nwalkers=None, thin_by=10, converge=True,
+            min_steps=5000)

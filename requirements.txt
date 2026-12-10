@@ -4,6 +4,7 @@ pandas>=2.0
 astropy>=6.0
 astroquery>=0.4.12   # first version with the Gaia DR4 DataLink product names
 emcee>=3.1
+h5py>=3.0          # MCMC checkpoint (emcee HDFBackend)
 corner>=2.2
 matplotlib>=3.8
 tqdm

@@ -104,8 +104,8 @@ def test_sampler_runs_with_worker_pool():
                  k=0.9, J_G=0.8, norm_g=1.0, lnjit_g=-8.0, K1=80.0, K2=90.0, gamma=5.0,
                  lnjit_rv=-3.0, f_out_rv=0.02)
     theta0 = fitter.initial_vector({k: v for k, v in guess.items() if k in fitter.names})
-    s = fitter.sample(theta0, nwalkers=2 * len(theta0) + 2, nsteps=5, progress=False,
-                      processes=2)
+    s, info = fitter.sample(theta0, nwalkers=2 * len(theta0) + 2, nsteps=5, progress=False,
+                            processes=2, converge=False)
     assert np.all(np.isfinite(s.get_log_prob()))
 
 
