@@ -430,17 +430,7 @@ cross-check of a few systems against JKTEBOP would make a good thesis section.
 9. **Formal errors.** The MCMC radius errors from tens of thousands of TESS
    points are far too small. Use the sector jackknife (step 6).
 
-## Suggested plan
 
-1. **Week 1:** run the tests and demo; read the DR4 documentation on epoch RVs
-   and non-single-star solutions; run Step 0 and fix `config.py`.
-2. **Weeks 2–3:** Steps 1–3; look at the target list; pick 3–5 bright, clearly
-   detached systems with TESS 2-min data.
-3. **Weeks 3–6:** fit them; validate one against a literature system (pick a
-   well-studied EB from DEBCat that Gaia also observed) to show the pipeline
-   reproduces published masses and radii.
-4. **Weeks 6–10:** scale up; compare with MIST/BaSTI isochrones; test whether
-   the radius offset correlates with period, metallicity or activity.
 
 ## Background reading
 
