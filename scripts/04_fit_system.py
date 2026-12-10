@@ -18,7 +18,7 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import config  # noqa: E402
-from ebfit import ld, pipeline, tess_io  # noqa: E402
+from ebfit import fit, ld, pipeline, tess_io  # noqa: E402
 
 DETREND_INFLATE = 2.5   # TESS out-of-eclipse = beyond 2.5 x (r1 + r2) of conjunction
 TRIM_INFLATE = 2.0      # keep all points within 2 x (r1 + r2) of conjunction; this is
@@ -76,6 +76,12 @@ def make_parser():
                     help="degree of the per-eclipse baseline polynomial fitted (by linear least "
                          "squares) to the raw TESS flux around each eclipse; 0: fit the "
                          "detrended flux instead (the old way)")
+    ap.add_argument("--map-workers", type=int, default=None,
+                    help="processes sharing the finite-difference Jacobian of the best fit "
+                         "(results unchanged). Default: automatic, min(16, cores - 1) for big fits "
+                         "(many TESS sectors), 1 for small ones; 1 forces serial")
+    ap.add_argument("--mcmc-procs", type=int, default=None,
+                    help="cap on the MCMC worker processes (default: cores - 1, at most nwalkers / 2)")
     ap.add_argument("--no-systematics", action="store_true",
                     help="skip the systematics block (MAP refits with TESS l3 fixed at 0, and with "
                          "LD fixed at the table values; summary.json 'systematics')")
@@ -101,6 +107,8 @@ def prepare(args):
     check and the LD-centre refresh. Also used by 06_sector_jackknife.py.
     Returns dict(fitter, guess, theta_map, extra, out, label, sid)."""
     sid = args.id
+    fit.EBFitter.map_workers = getattr(args, "map_workers", None)   # every fitter built below
+    fit.EBFitter.mcmc_processes = getattr(args, "mcmc_procs", None)
     row = pd.read_csv(config.DATA / "targets.csv").set_index("source_id").loc[sid]
 
     # ------------------------------------------------------------------ data

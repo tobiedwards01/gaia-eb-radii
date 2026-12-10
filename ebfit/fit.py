@@ -53,6 +53,8 @@ Gaussian marginalisation term (flat priors on the coefficients) instead.
 from __future__ import annotations
 
 import os
+import sys
+import time
 
 from dataclasses import dataclass, field
 
@@ -745,14 +747,16 @@ class EBFitter:
             prior_rows.setdefault(name, []).append(off + i)
         return rows, prior_rows
 
-    def _lsq_pass(self, theta, free, verbose=False, max_nfev=200):
+    def _lsq_pass(self, theta, free, verbose=False, max_nfev=200, pool=None):
         """least_squares (trust region) over the parameters `free` (indices),
         everything else held, variables scaled by default_scales (the
         Jacobian-based scaling, x_scale="jac", stalled on misspecified models).
         Finite-difference Jacobian with column grouping:
         parameters owned by different data sets (J_<set>, l3_<set>, norm_<set>)
         touch disjoint rows, so all of one kind are stepped together; with the
-        eclipse losses cached on the geometry those evaluations are cheap."""
+        eclipse losses cached on the geometry those evaluations are cheap.
+        pool: optional worker pool (see _jacobian_pool) over which the independent
+        column evaluations of the Jacobian are spread; the result is identical."""
         theta = np.array(theta, float)
         lo, hi = self.param_bounds()
         lo, hi = lo[free], hi[free]
@@ -773,13 +777,20 @@ class EBFitter:
             th[free] = x
             return th
 
-        def fun(x):
-            return self.residual_vector(full(x))
+        last = [None, None]     # least_squares evaluates fun(x) just before jac(x): reuse it
 
-        def jac(x, f0=None):
-            if f0 is None:
+        def fun(x):
+            f = self.residual_vector(full(x))
+            last[0], last[1] = x.copy(), f
+            return f
+
+        def jac(x):
+            if last[0] is not None and np.array_equal(last[0], x):
+                f0 = last[1]
+            else:
                 f0 = fun(x)
-            Jm = np.zeros((f0.size, x.size))
+            # plan: every evaluation the columns need, as (parameter vector, ...) tasks
+            tasks, plan = [], []
             for key, cols in groups.items():
                 h = steps[cols]
                 if key[0] == "glob" and lo[cols[0]] < x[cols[0]] - h[0] and x[cols[0]] + h[0] < hi[cols[0]]:
@@ -789,12 +800,24 @@ class EBFitter:
                     xp, xm = x.copy(), x.copy()
                     xp[cols[0]] += h[0]
                     xm[cols[0]] -= h[0]
-                    Jm[:, cols[0]] = (fun(xp) - fun(xm)) / (2 * h[0])
+                    plan.append((key, cols, h, len(tasks), True))
+                    tasks += [full(xp), full(xm)]
                     continue
                 h = np.where(x[cols] + h < hi[cols], h, -h)     # stay inside the box
                 xs = x.copy()
                 xs[cols] += h
-                d = (fun(xs) - f0)
+                plan.append((key, cols, h, len(tasks), False))
+                tasks.append(full(xs))
+            if pool is not None and len(tasks) > 1:
+                out = pool.map(_residual_active, tasks, chunksize=1)
+            else:
+                out = [self.residual_vector(t) for t in tasks]
+            Jm = np.zeros((f0.size, x.size))
+            for key, cols, h, k, central in plan:
+                if central:
+                    Jm[:, cols[0]] = (out[k] - out[k + 1]) / (2 * h[0])
+                    continue
+                d = out[k] - f0
                 if key[0] == "glob":
                     Jm[:, cols[0]] = d / h[0]
                 else:
@@ -807,7 +830,8 @@ class EBFitter:
                             x_scale=self.default_scales()[free], xtol=1e-10, ftol=1e-10, gtol=1e-8,
                             max_nfev=max_nfev, verbose=0)
         if verbose:
-            print(f"    least squares: {sol.nfev} evaluations, chi^2 {2 * sol.cost:.1f}, {sol.message}")
+            print(f"    least squares: {sol.nfev} evaluations, chi^2 {2 * sol.cost:.1f}, {sol.message}",
+                  flush=True)
         return full(sol.x)
 
     def _update_noise(self, theta):
@@ -836,7 +860,14 @@ class EBFitter:
                 p[n] = minimize_scalar(nll, bounds=bnd, method="bounded", options=dict(xatol=1e-5)).x
         return np.array([p[n] for n in self.names], float)
 
-    def optimise(self, theta0, max_rounds=8, tol=0.05, verbose=True, method="lsq"):
+    # Jacobian worker processes: None = automatic (auto_map_workers), 1 = serial.
+    # A class attribute so that the driver scripts can set it once for every fitter
+    # they build (the jackknife's sub-fitters included).
+    map_workers = None
+    mcmc_processes = None      # cap on the MCMC pool size (default: cores - 1), as above
+
+
+    def optimise(self, theta0, max_rounds=8, tol=0.05, verbose=True, method="lsq", workers=None):
         """Maximum a posteriori estimate.
 
         method="lsq" (default): alternate (1) a trust-region least-squares fit
@@ -846,7 +877,11 @@ class EBFitter:
         until the log posterior improves by less than `tol`. At a fixed point
         both blocks are at their conditional maxima, i.e. at the joint MAP.
         method="powell": repeated Powell passes on the log posterior (the old
-        method; derivative-free but slow with many parameters)."""
+        method; derivative-free but slow with many parameters).
+
+        workers: processes sharing the finite-difference Jacobian of the lsq passes
+        (default self.map_workers; None there: auto_map_workers). The results do
+        not depend on it."""
         theta = np.array(theta0, float)
 
         def nlp(x):
@@ -870,18 +905,34 @@ class EBFitter:
         noise = set(self._noise_names())
         free = np.array([i for i, n in enumerate(self.names) if n not in noise], int)
         best, best_lp = theta, last
-        for i in range(max_rounds):
-            theta = self._lsq_pass(theta, free, verbose)
-            theta = self._update_noise(theta)
-            now = -nlp(theta)
-            if verbose:
-                print(f"  optimise round {i + 1}: log posterior = {now:.2f}")
-            if now > best_lp:
-                best, best_lp = theta, now
-            if now - last < tol:
-                break
-            last = now
+        if workers is None:
+            workers = self.map_workers
+        if workers is None:
+            workers = self.auto_map_workers(len(free))
+        t_start = time.time()
+        with _JacobianPool(self, workers) as pool:
+            for i in range(max_rounds):
+                theta = self._lsq_pass(theta, free, verbose, pool=pool.pool)
+                theta = self._update_noise(theta)
+                now = -nlp(theta)
+                if verbose:   # one compact line per pass (the batch runner reads "[progress]")
+                    print(f"[progress] MAP round {i + 1} of {max_rounds}: log posterior = {now:.2f}, "
+                          f"{time.time() - t_start:.0f} s", flush=True)
+                if now > best_lp:
+                    best, best_lp = theta, now
+                if now - last < tol:
+                    break
+                last = now
         return best
+
+    def auto_map_workers(self, n_free):
+        """Default number of Jacobian processes: 1 for small problems, where the
+        pool start-up (about a second per worker, in parallel) and the pickling
+        cost more than they save, else min(MAP_WORKERS_MAX, cores - 1)."""
+        npts = sum(len(s.t) for s in self.phot)
+        if npts * n_free < MAP_PARALLEL_MIN_WORK:
+            return 1
+        return max(1, min(MAP_WORKERS_MAX, (os.cpu_count() or 1) - 1, n_free))
 
     def default_scales(self):
         """Initial walker scatter for each parameter."""
@@ -904,7 +955,8 @@ class EBFitter:
         global _ACTIVE
         _ACTIVE = self
         # emcee evaluates half the walkers at a time, so more workers don't help
-        nproc = min(max(1, (os.cpu_count() or 1) - 1), nwalkers // 2, processes or 10**6)
+        nproc = min(max(1, (os.cpu_count() or 1) - 1), nwalkers // 2,
+                    processes or self.mcmc_processes or 10**6)
         if nproc > 1:
             methods = mp.get_all_start_methods()
             if "fork" in methods:
@@ -914,20 +966,104 @@ class EBFitter:
                                                           initargs=(self,))
             with ctx.Pool(nproc, **init) as pool:
                 sampler = emcee.EnsembleSampler(nwalkers, ndim, _log_prob_active, pool=pool)
-                sampler.run_mcmc(p0, nsteps, progress=progress)
+                self._run_mcmc(sampler, p0, nsteps, progress)
         else:
             sampler = emcee.EnsembleSampler(nwalkers, ndim, self.log_prob)
-            sampler.run_mcmc(p0, nsteps, progress=progress)
+            self._run_mcmc(sampler, p0, nsteps, progress)
         return sampler
+
+    @staticmethod
+    def _run_mcmc(sampler, p0, nsteps, progress):
+        """emcee's tqdm bar on a terminal; into a file or pipe (batch logs) the bar
+        would write a line per refresh, so print a '[progress]' line every 2% instead."""
+        if not progress or sys.stdout.isatty():
+            sampler.run_mcmc(p0, nsteps, progress=progress)
+            return
+        every = max(1, nsteps // 50)
+        t0 = time.time()
+        for k, _ in enumerate(sampler.sample(p0, iterations=nsteps, progress=False), 1):
+            if k % every == 0 or k == nsteps:
+                print(f"[progress] MCMC step {k} of {nsteps}, {time.time() - t0:.0f} s", flush=True)
 
 
 _ACTIVE = None
+
+# automatic Jacobian parallelism: use workers only above this many (data points x free
+# parameters); at most this many processes
+MAP_PARALLEL_MIN_WORK = 1_000_000
+MAP_WORKERS_MAX = 16
 
 
 def _set_active(fitter):
     """Pool initializer for spawn-based workers (Windows)."""
     global _ACTIVE
     _ACTIVE = fitter
+
+
+def _load_active(path):
+    """Pool initializer: load the fitter from a pickle file."""
+    import pickle
+    global _ACTIVE
+    with open(path, "rb") as fh:
+        _ACTIVE = pickle.load(fh)
+
+
+def _residual_active(theta):
+    """Pool task of the parallel Jacobian: one residual evaluation."""
+    return _ACTIVE.residual_vector(theta)
+
+
+class _JacobianPool:
+    """Context manager owning the (optional) worker pool of the finite-difference
+    Jacobian. The fitter is shipped to each worker once (initializer, like the
+    MCMC pool); tasks are parameter vectors. `.pool` is None when serial."""
+
+    def __init__(self, fitter, workers):
+        self.fitter, self.workers, self.pool, self._saved = fitter, int(workers or 1), None, None
+        self._tmp = None
+
+    def __enter__(self):
+        global _ACTIVE
+        if self.workers > 1:
+            import multiprocessing as mp
+            self._saved, _ACTIVE = _ACTIVE, self.fitter     # inherited by forked workers
+            if "fork" in mp.get_all_start_methods():
+                ctx, init = mp.get_context("fork"), {}
+            else:
+                # spawn: the parent blocks while each child imports and reads its start-up
+                # data, so shipping the fitter in initargs serialises the start-up of the
+                # workers. Pass a temp file instead: the workers load it concurrently.
+                import pickle
+                import tempfile
+                fd, self._tmp = tempfile.mkstemp(suffix=".pkl", prefix="ebfit_")
+                with os.fdopen(fd, "wb") as fh:
+                    pickle.dump(self.fitter, fh, protocol=pickle.HIGHEST_PROTOCOL)
+                ctx, init = mp.get_context("spawn"), dict(initializer=_load_active,
+                                                          initargs=(self._tmp,))
+            main = sys.modules.get("__main__")
+            hidden = {a: getattr(main, a) for a in ("__file__", "__spec__") if hasattr(main, a)}
+            if init:        # spawned workers only need ebfit, not a re-import of the driver script
+                for a in hidden:
+                    setattr(main, a, None) if a == "__spec__" else delattr(main, a)
+            try:
+                self.pool = ctx.Pool(self.workers, **init)
+            finally:
+                for a, v in hidden.items():
+                    setattr(main, a, v)
+        return self
+
+    def __exit__(self, *exc):
+        global _ACTIVE
+        if self.pool is not None:
+            self.pool.terminate()
+            self.pool.join()
+            _ACTIVE = self._saved
+        if self._tmp:
+            try:
+                os.remove(self._tmp)
+            except OSError:
+                pass
+        return False
 
 
 def _log_prob_active(theta):

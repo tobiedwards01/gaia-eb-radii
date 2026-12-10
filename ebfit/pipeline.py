@@ -1339,6 +1339,8 @@ def jackknife_fit(fitter: fit.EBFitter, theta_full, groups, band="TESS", keep_ot
         if not rest:
             continue
         n_pts = int(sum(len(s.t) for s in fitter.phot if s.name in grp))
+        if verbose:
+            print(f"[progress] jackknife group {len(rows) + 1} of {sum(1 for _ in groups)}", flush=True)
         row = dict(group=i + 1, sectors=[int(s) for s in secs], sets=grp, n_points=n_pts,
                    values=fit_sets(rest + other))
         if per_group:
@@ -1402,7 +1404,9 @@ def systematics_fits(fitter: fit.EBFitter, theta_map, band="TESS", verbose=True)
         changes["ld_fixed"] = ld_bands
     out = dict(main=main, max_dR_over_R=None)
     worst = []
-    for name, ch in changes.items():
+    for k, (name, ch) in enumerate(changes.items(), 1):
+        if verbose:
+            print(f"[progress] systematics {k} of {len(changes)}: {name}", flush=True)
         sub = variant_fitter(fitter, ch)
         start = fill_guess(sub, p_main)
         th = sub.optimise(sub.initial_vector(start), verbose=False)

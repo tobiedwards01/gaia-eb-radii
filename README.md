@@ -260,6 +260,47 @@ Each system writes to `results/<source_id>/`:
 
 With `--map-only` the chain file holds only the best-fit vector, and there is no corner plot.
 
+## Running at scale
+
+Every fit used to run on one core. Two things now use the rest of the machine.
+
+**Parallel MAP.** The best fit is dominated by the finite-difference Jacobian (two full model evaluations per
+geometry parameter, serially). `04_fit_system.py --map-workers N` spreads those evaluations over N processes
+(spawn pool on Windows, the fitter is pickled once per worker). The result is bit-identical to the serial fit
+(tested). The default is automatic: serial for small fits, `min(16, cores - 1)` once (data points x free
+parameters) exceeds `fit.MAP_PARALLEL_MIN_WORK` (about 15 TESS sectors); `--map-workers 1` forces serial.
+`--mcmc-procs N` caps the MCMC pool.
+
+**Batch runner.** `scripts/07_batch.py` runs steps 4 (and, with `--jackknife`, 6) for many targets at once:
+
+    python scripts/07_batch.py --all --jackknife
+    python scripts/07_batch.py --id-file ids.txt --jobs 4 --cores 32 -- --map-only
+
+Targets come from `--ids`, `--id-file` (one per line) or `--all` (`data/targets.csv`). Each runs as its own
+subprocess with its log in `results/logs/<id>_<step>.log`; arguments after `--` go to the child scripts.
+A step is skipped when its output (`summary.json`, `jackknife.json`) is newer than the code, unless `--force`
+(so an interrupted batch resumes by rerunning the same command). Every run is appended to
+`results/batch_status.csv` (id, step, start, end, exit code, wall time); failures do not stop the batch, a
+summary table is printed at the end, and Ctrl-C terminates the children and their worker processes.
+On a terminal it shows a live bar (done / running / failed, ETA from the recent per-target times) and one line
+per running target (MAP round, systematics, MCMC step, jackknife group); `--no-progress` gives plain log lines.
+Children print `[progress]` lines (MAP rounds, every 2% of the MCMC when not on a terminal), so logs stay small.
+
+**Choosing jobs and workers.** The budget is `jobs x workers x threads <= cores` (`--cores`, default all
+logical cores; `--threads` BLAS threads per process, default 1, enforced through `OMP/MKL/OPENBLAS_NUM_THREADS`).
+`--jobs` defaults to as many targets as fit; each job then gets `cores // jobs` Jacobian workers and MCMC
+processes. Rules of thumb: many targets (more than cores / 4): let jobs fill the machine, one worker each,
+since that has no pool overhead. Few big targets (e.g. 25 sectors): `--jobs 1 .. 3` so that each gets 8-16
+workers. The MAP stops scaling at about 8-16 processes (the serial parts, such as the jitter updates and the
+trust-region steps, remain), and hyperthreads count as cores in `--cores`, so physical cores are the better
+budget for pure number crunching.
+
+**Measured** (CM Dra, 25 TESS sectors, 63k points, 70 parameters; 18 cores / 36 threads): one geometry-changing
+residual evaluation 18 ms on an idle machine (80 ms with five other fits running), a per-set-only one 3-8 ms;
+the serial Jacobian is about 2.3 s, so about 90% of the least-squares time. A two-round MAP from a perturbed
+start: 64 s serial, 31 s with 4 workers, 22 s with 8, 20 s with 16 (3.2x, results identical). Pool start-up is
+about 1-2 s per `optimise` call, which is why small fits stay serial.
+
 ## Isochrone comparison (step 5)
 
 Download the BHAC15 isochrones, convert them to mass-radius CSVs, and plot
