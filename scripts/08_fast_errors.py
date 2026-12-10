@@ -1,0 +1,178 @@
+"""Fast (Laplace) error estimate: Gaussian approximation to the posterior at the MAP.
+
+    python scripts/08_fast_errors.py --id 3205743218707306112
+    python scripts/08_fast_errors.py --id 3205743218707306112 --workers 4
+
+Builds the same fitter and MAP as step 4 (all step-4 flags are accepted), then
+takes the Hessian of the log posterior by central finite differences. Like the
+MCMC, it uses the posterior marginalised over the eclipse-window baselines. It
+inverts the Hessian to a covariance, draws Gaussian samples and pushes them
+through the same derived-parameter code as the MCMC. It takes minutes, not hours,
+so use it while the model is still changing and keep the MCMC for final numbers.
+If results/<id>/summary.json holds an MCMC result, the two are compared.
+
+Two passes: the first uses the walker start scales as steps; the second uses
+0.2 x the first pass's sigma, so every step is a fixed fraction of its own
+posterior width. It is only a Gaussian approximation: strongly non-Gaussian
+posteriors (a boundary, a skewed eccentricity, a bimodal swap) need the MCMC.
+Writes results/<id>/fast_errors.json.
+"""
+
+import importlib.util
+import json
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+import config  # noqa: E402
+from ebfit import fit  # noqa: E402
+
+KEYS = ("M1", "M2", "R1", "R2", "inc_deg", "e", "r1", "r2", "a")
+
+
+def _step4():
+    spec = importlib.util.spec_from_file_location("fit_system", ROOT / "scripts" / "04_fit_system.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _below_normal_priority():
+    """Keep the machine responsive (Windows only; no-op elsewhere)."""
+    if sys.platform == "win32":
+        import ctypes
+        k = ctypes.windll.kernel32
+        k.SetPriorityClass(k.GetCurrentProcess(), 0x00004000)   # BELOW_NORMAL_PRIORITY_CLASS
+
+
+_F = None
+
+
+def _init(fitter):
+    global _F
+    _F = fitter
+
+
+def _lp(th):
+    return _F.log_prob(th)
+
+
+def hessian(f_many, x0, h):
+    """Central-difference Hessian of f at x0 with per-parameter steps h.
+    f_many maps a list of vectors to a list of values (serial or pooled)."""
+    n = len(x0)
+    pts = [x0]
+    for i in range(n):
+        for s in (+1, -1):
+            x = x0.copy(); x[i] += s * h[i]; pts.append(x)
+    for i in range(n):
+        for j in range(i + 1, n):
+            for si, sj in ((1, 1), (1, -1), (-1, 1), (-1, -1)):
+                x = x0.copy(); x[i] += si * h[i]; x[j] += sj * h[j]; pts.append(x)
+    v = np.asarray(f_many(pts), float)
+    if not np.all(np.isfinite(v)):
+        bad = int(np.sum(~np.isfinite(v)))
+        raise RuntimeError(f"{bad} of {len(v)} log-posterior evaluations are not finite "
+                           "(a step crossed a prior boundary); reduce the steps")
+    f0, k = v[0], 1
+    H = np.zeros((n, n))
+    for i in range(n):
+        H[i, i] = (v[k] - 2 * f0 + v[k + 1]) / h[i] ** 2
+        k += 2
+    for i in range(n):
+        for j in range(i + 1, n):
+            pp, pm, mp, mm = v[k:k + 4]
+            H[i, j] = H[j, i] = (pp - pm - mp + mm) / (4 * h[i] * h[j])
+            k += 4
+    return H
+
+
+def covariance(H, names):
+    try:
+        C = np.linalg.inv(-H)
+        np.linalg.cholesky(C)
+    except np.linalg.LinAlgError:
+        w = np.linalg.eigvalsh(-H)
+        raise RuntimeError(f"Hessian not negative definite (smallest eigenvalue of -H {w.min():.3g}): "
+                           "the MAP is not a clean maximum or a parameter is unconstrained") from None
+    return C
+
+
+def main():
+    s4 = _step4()
+    ap = s4.make_parser()
+    ap.add_argument("--workers", type=int, default=1,
+                    help="processes for the Hessian evaluations (default 1)")
+    ap.add_argument("--nsamples", type=int, default=50000)
+    args = ap.parse_args()
+    _below_normal_priority()
+    t0 = time.time()
+    ctx = s4.prepare(args)
+    fitter, theta = ctx["fitter"], np.asarray(ctx["theta_map"], float)
+    fitter.marginalise_baselines = bool(fitter._win) and config.MARGINALISE_BASELINES_MCMC
+    t_map = time.time() - t0
+    print(f"\nMAP ready ({t_map:.0f} s); Hessian over {len(theta)} parameters"
+          f" = {1 + 2 * len(theta) + 2 * len(theta) * (len(theta) - 1)} evaluations per pass", flush=True)
+
+    pool = None
+    if args.workers > 1:
+        import multiprocessing as mp
+        pool = mp.get_context("spawn").Pool(args.workers, initializer=_init, initargs=(fitter,))
+        f_many = lambda pts: pool.map(_lp, pts, chunksize=8)          # noqa: E731
+    else:
+        f_many = lambda pts: [fitter.log_prob(p) for p in pts]          # noqa: E731
+    try:
+        h = fitter.default_scales().copy()
+        H = hessian(f_many, theta, h)
+        C = covariance(H, fitter.names)
+        h = 0.2 * np.sqrt(np.diag(C))
+        H = hessian(f_many, theta, h)
+        C = covariance(H, fitter.names)
+    finally:
+        if pool is not None:
+            pool.close(); pool.join()
+    t_h = time.time() - t0 - t_map
+    sig = np.sqrt(np.diag(C))
+
+    rng = np.random.default_rng(1)
+    flat = rng.multivariate_normal(theta, C, size=args.nsamples)
+    der = fit.derived_samples(fitter, flat)
+    fast = fit.summarise({k: der[k] for k in KEYS if k in der})
+
+    out = ctx["out"]
+    mcmc = None
+    sp = out / "summary.json"
+    if sp.exists():
+        s = json.loads(sp.read_text())
+        if not s.get("map_only", True):
+            mcmc = s["derived"]
+    print(f"\nFast (Laplace) errors, {t_map + t_h:.0f} s in all (MAP {t_map:.0f} s, Hessian {t_h:.0f} s):")
+    print(f"  {'':8s} {'value':>10s} {'fast err':>10s}" + (f" {'MCMC value':>11s} {'MCMC err':>10s} {'ratio':>6s}" if mcmc else ""))
+    rows = {}
+    for k in KEYS:
+        if k not in fast:
+            continue
+        d = fast[k]
+        e = 0.5 * (d["err_minus"] + d["err_plus"])
+        line = f"  {k:8s} {d['value']:10.5g} {e:10.3g}"
+        row = dict(value=d["value"], err=e)
+        if mcmc and k in mcmc:
+            m = mcmc[k]
+            em = 0.5 * (m["err_minus"] + m["err_plus"])
+            line += f" {m['value']:11.5g} {em:10.3g} {e / em:6.2f}"
+            row.update(mcmc_value=m["value"], mcmc_err=em, ratio=e / em)
+        rows[k] = row
+        print(line)
+    (out / "fast_errors.json").write_text(json.dumps(dict(
+        method="Laplace (finite-difference Hessian at the MAP, baselines marginalised)",
+        seconds=dict(map=t_map, hessian=t_h), derived=rows,
+        fitted_sigma=dict(zip(fitter.names, map(float, sig)))), indent=1))
+    print(f"Written {out / 'fast_errors.json'}")
+
+
+if __name__ == "__main__":
+    main()
