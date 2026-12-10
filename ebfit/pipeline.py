@@ -31,19 +31,21 @@ def make_fitter(phot_frames: dict, rv_frame: pd.DataFrame | None, cfg, priors=No
         xwin = df.xwin.to_numpy(float) if "xwin" in df else None
         texp_s = float(np.nanmedian(df.exptime_s)) if "exptime_s" in df else 0.0
         texp_s = texp_s if np.isfinite(texp_s) else 0.0
-        crowd, l3g, l3g_sig = (_col_median(df, c) for c in ("crowdsap", "l3_gaia", "l3_gaia_sigma"))
+        crowd, l3g, l3g_sig, l3g_w = (_col_median(df, c) for c in
+                                      ("crowdsap", "l3_gaia", "l3_gaia_sigma", "l3_gaia_weight"))
         phot.append(fit.PhotSet(name, str(df.band.iloc[0]), df.time_btjd.to_numpy(float),
                                 df.flux.to_numpy(float), df.flux_err.to_numpy(float), win, xwin,
                                 texp=texp_s / 86400.0, nsub=supersample_factor(texp_s, cfg),
-                                crowdsap=crowd, l3_gaia=l3g, l3_gaia_sigma=l3g_sig))
-    # bands with a Gaia-based third light (columns l3_gaia*, see gaia_l3_prior): the band l3
-    # becomes a common offset with the error shared by all sectors as its prior width
+                                crowdsap=crowd, l3_gaia=l3g, l3_gaia_sigma=l3g_sig,
+                                l3_gaia_weight=l3g_w if np.isfinite(l3g_w) else 1.0))
+    # bands with a Gaia-based third light (columns l3_gaia*, attached by gaia_l3_prior's
+    # caller only when the prior is in use): the band l3 becomes a common offset whose
+    # prior width is the error shared by all sectors (l3_gaia_sigma_common)
     gaia_common = {}
-    if getattr(cfg, "L3_PRIOR_FROM_GAIA", False):
-        for name, df in phot_frames.items():
-            if len(df) and np.isfinite(_col_median(df, "l3_gaia")):
-                gaia_common.setdefault(str(df.band.iloc[0]), []).append(
-                    _col_median(df, "l3_gaia_sigma_common"))
+    for name, df in phot_frames.items():
+        if len(df) and np.isfinite(_col_median(df, "l3_gaia")):
+            gaia_common.setdefault(str(df.band.iloc[0]), []).append(
+                _col_median(df, "l3_gaia_sigma_common"))
     rv = None
     if rv_frame is not None and len(rv_frame):
         rv = fit.RVSet(*(rv_frame[c].to_numpy(float) for c in
@@ -62,8 +64,8 @@ def make_fitter(phot_frames: dict, rv_frame: pd.DataFrame | None, cfg, priors=No
                   l3_set_sigma=getattr(cfg, "L3_SET_PRIOR_SIGMA", fit.L3_SET_PRIOR_SIGMA),
                   baseline_deg=getattr(cfg, "BASELINE_DEG", 2))
         if p.band in gaia_common:
-            sig = np.nanmax(gaia_common[p.band] + [getattr(cfg, "L3_GAIA_SIGMA_FLOOR", 0.0)])
-            kw.update(l3_from_gaia=True, l3_sigma=float(sig))
+            sig = np.nanmax(np.fmax(gaia_common[p.band], getattr(cfg, "L3_GAIA_SIGMA_FLOOR", 0.0)))
+            kw.update(l3_from_gaia=True, l3=0.0, l3_sigma=float(sig))   # offset prior: 0 +- sig
         kw.update(band_options.get(p.band, {}))
         bands[p.band] = fit.BandSettings(**kw)
     return fit.EBFitter(phot, rv, bands, priors or {},
@@ -90,7 +92,8 @@ def fill_guess(fitter: fit.EBFitter, g: dict, strict=True):
         out.setdefault(f"J_{s.name}", J)
         out.setdefault(f"l3_{s.band}", b.l3)
         gl3 = fitter.gaia_l3(s)      # Gaia-based l3: the band value is an offset from it
-        out.setdefault(f"l3_{s.name}", g.get(f"l3_{s.band}", b.l3) + (gl3[0] if gl3 else 0.0))
+        off = g.get(f"l3_{s.band}", b.l3)
+        out.setdefault(f"l3_{s.name}", gl3[0] + gl3[2] * off if gl3 else off)
         out.setdefault(f"norm_{s.name}", float(np.median(s.flux)))
         out.setdefault(f"lnjit_{s.name}", float(np.log(0.1 * np.median(s.err))))
         for n, v in b.ld_start(s.band).items():
@@ -172,40 +175,60 @@ def contamination_fraction(crowdsap, l3):
     return 1 - np.asarray(crowdsap, float) / (1 + np.asarray(l3, float))
 
 
+class GaiaL3Error(RuntimeError):
+    """The Gaia-based l3 could not be computed (raised with require=True)."""
+
+
 def gaia_l3_prior(df: pd.DataFrame, raw_dir, source_id, cfg, cache_dir=None, verbose=True,
-                  neighbours=None):
-    """Per-sector Gaia DR3 third-light prior (ebfit.contamination) for the TESS
-    frame df (column sector): adds columns l3_gaia (l3 implied by the true
-    contamination C_true and the sector's CROWDSAP), l3_gaia_sigma (the
-    sector's independent error, at least cfg.L3_GAIA_SET_SIGMA_FLOOR) and
-    l3_gaia_sigma_common (the error shared by all sectors, at least
-    cfg.L3_GAIA_SIGMA_FLOOR). With several light-curve files for a sector the
-    one whose CROWDSAP matches df's is used. Returns (df, info) with info the
-    per-sector values for summary.json, or (df unchanged, None) when it fails
-    (offline, no light-curve files, ...): then the fit falls back to the
-    CROWDSAP-based prior."""
+                  neighbours=None, require=False):
+    """Per-sector Gaia DR3 third light (ebfit.contamination) for the TESS
+    frame df (column sector). Used as a DIAGNOSTIC always (when possible) and
+    as the fit's l3 prior when the driver says so.
+
+    Returns (df_prior, info): df_prior is df plus the columns that switch the
+    prior on in make_fitter: l3_gaia (l3 implied by the true contamination
+    C_true and the sector's CROWDSAP), l3_gaia_sigma (the sector's
+    independent error, at least cfg.L3_GAIA_SET_SIGMA_FLOOR), l3_gaia_weight
+    (the sector's sensitivity to the one common offset: its loading on the
+    common error / the median loading) and l3_gaia_sigma_common (the common
+    offset's prior width: the median loading, at least
+    cfg.L3_GAIA_SIGMA_FLOOR); NaN for sectors without a usable value. info:
+    the per-sector values for summary.json (prior_sigma_total = sqrt(indep^2 +
+    (weight x sigma_common)^2)). With several light-curve files for a sector
+    the one whose CROWDSAP matches df's is used.
+
+    On failure (offline, no light-curve files, no usable sector, ...):
+    (df unchanged, None), or GaiaL3Error with require=True. Sectors whose
+    files fail are left out (NaN), the others are unaffected."""
     from pathlib import Path as _P
     from . import contamination as cm
+
+    def fail(msg):
+        if require:
+            raise GaiaL3Error(msg)
+        if verbose:
+            print(f"  Gaia l3: {msg}: not available (CROWDSAP-based l3 prior)")
+        return df, None
     files = sorted(_P(raw_dir).rglob("*_lc.fits")) if raw_dir is not None else []
     if not files or "sector" not in df:
-        if verbose:
-            print("  Gaia l3 prior: no TESS light-curve files (APERTURE extensions) found: not used")
-        return df, None
+        return fail("no TESS light-curve files (APERTURE extensions) found")
     try:
         rows, info = cm.sector_contamination(
             files, source_id, neighbours=neighbours, cache_dir=cache_dir,
             radius_arcmin=getattr(cfg, "L3_GAIA_SEARCH_ARCMIN", cm.SEARCH_RADIUS_ARCMIN),
             timeout=getattr(cfg, "L3_GAIA_TIMEOUT_S", 60.0), verbose=False)
-    except Exception as err:   # network, archive or file problems: fall back, don't stop the fit
+    except Exception as err:   # network, archive or catalogue problems
+        return fail(f"failed ({type(err).__name__}: {err})")
+    for f in info.get("failed_files", []):
         if verbose:
-            print(f"  WARNING: Gaia l3 prior failed ({type(err).__name__}: {err}): falling back "
-                  "to the CROWDSAP-based l3 prior")
-        return df, None
-    if not len(rows):
-        return df, None
+            print(f"  WARNING: Gaia l3: {_P(f['file']).name} not used: {f['problem']}")
+    if not len(rows) or not rows.ok.any():
+        return fail("no light-curve file gave a usable contamination")
+    rows = rows[rows.ok.astype(bool)]
     floor_c = float(getattr(cfg, "L3_GAIA_SIGMA_FLOOR", 0.0))
     floor_s = float(getattr(cfg, "L3_GAIA_SET_SIGMA_FLOOR", 0.0))
-    sig_common = max(info["l3_sigma_common"], floor_c)
+    sig_common = float(np.fmax(info["l3_sigma_common"], floor_c))
+    ref = info["l3_sigma_common"]
     crowd = (df.groupby("sector").crowdsap.median() if "crowdsap" in df else pd.Series(dtype=float))
     per = {}
     for sec in pd.unique(df.sector):
@@ -213,39 +236,97 @@ def gaia_l3_prior(df: pd.DataFrame, raw_dir, source_id, cfg, cache_dir=None, ver
         if not len(r):
             continue
         c = crowd.get(sec, np.nan)
-        j = int(np.nanargmin(np.abs(r.crowdsap.to_numpy(float) - c))) if np.isfinite(c) and \
-            np.isfinite(r.crowdsap.to_numpy(float)).any() else 0
+        rc = r.crowdsap.to_numpy(float)
+        j = int(np.nanargmin(np.abs(rc - c))) if np.isfinite(c) and np.isfinite(rc).any() else 0
         r = r.iloc[j]
+        load = float(r.l3_sigma_common)
+        w = load / ref if np.isfinite(ref) and ref > 0 and np.isfinite(load) else 1.0
+        sig_set = float(np.fmax(r.l3_sigma_indep, floor_s))
+        vals = (float(r.l3_implied), sig_set, w)
+        if not np.isfinite(vals).all():
+            continue
         per[int(sec)] = dict(C_true=float(r.C_true), C_sigma=float(r.C_sigma),
                              crowdsap=float(r.crowdsap), flfrcsap=float(r.flfrcsap),
                              l3_implied=float(r.l3_implied), l3_sigma=float(r.l3_sigma),
-                             l3_sigma_indep=float(r.l3_sigma_indep),
-                             prior_sigma_set=max(float(r.l3_sigma_indep), floor_s),
-                             prior_sigma_total=float(np.hypot(max(float(r.l3_sigma_indep), floor_s),
-                                                              sig_common)),
+                             l3_sigma_indep=float(r.l3_sigma_indep), l3_sigma_common_mc=load,
+                             common_weight=float(w), prior_sigma_set=sig_set,
+                             prior_sigma_total=float(np.hypot(sig_set, w * sig_common)),
                              psf_sigma_px=float(r.psf_sigma_px), psf_matched=bool(r.psf_matched),
                              frac_target=float(r.frac_target), n_stars=int(r.n_stars),
                              top_contaminants=r.top_contaminants, file=_P(r.file).name)
     if not per:
-        return df, None
+        return fail("no sector of the fit has a usable Gaia contamination")
     sec = df.sector.to_numpy()
     get = lambda k: np.array([per.get(int(s), {}).get(k, np.nan) for s in sec], float)  # noqa: E731
-    df = df.assign(l3_gaia=get("l3_implied"), l3_gaia_sigma=get("prior_sigma_set"),
-                   l3_gaia_sigma_common=np.where(np.isfinite(get("l3_implied")), sig_common, np.nan))
+    df_prior = df.assign(l3_gaia=get("l3_implied"), l3_gaia_sigma=get("prior_sigma_set"),
+                         l3_gaia_weight=get("common_weight"),
+                         l3_gaia_sigma_common=np.where(np.isfinite(get("l3_implied")), sig_common,
+                                                       np.nan))
+    miss = sorted({int(s) for s in sec} - set(per))
+    if require and miss:
+        raise GaiaL3Error(f"no Gaia l3 for sector(s) {miss}")
     out = dict(per_sector=per, l3_sigma_common_mc=float(info["l3_sigma_common"]),
                prior_sigma_common=sig_common, sigma_floors=dict(common=floor_c, per_set=floor_s),
+               missing_sectors=miss, failed_files=info.get("failed_files", []),
+               tap_overflow=info.get("tap_overflow"),
                n_neighbours=info["n_neighbours"], radius_arcmin=info["radius_arcmin"],
                target=info["target"], error_model=info["error_model"])
     if verbose:
-        print(f"  Gaia DR3 l3 prior ({info['n_neighbours']} neighbours within "
-              f"{info['radius_arcmin']:g}'; common error {sig_common:.4f}):")
+        print(f"  Gaia DR3 third light ({info['n_neighbours']} neighbours within "
+              f"{info['radius_arcmin']:g}'; target T {info['target']['T']:.3f} from "
+              f"{info['target']['T_method']}; common error {sig_common:.4f}):")
         for s, v in sorted(per.items()):
             print(f"    s{s:<3d} C_true {100 * v['C_true']:5.2f} +- {100 * v['C_sigma']:4.2f}%, CROWDSAP "
-                  f"{v['crowdsap']:.4f} -> l3 {v['l3_implied']:+.4f} +- {v['prior_sigma_total']:.4f}")
-        miss = sorted({int(s) for s in sec} - set(per))
+                  f"{v['crowdsap']:.4f} -> l3_implied {v['l3_implied']:+.4f} +- {v['prior_sigma_set']:.4f} "
+                  f"(indep) + {v['common_weight']:.2f} x common")
         if miss:
-            print(f"    no Gaia l3 for sector(s) {miss}: CROWDSAP-based prior there")
-    return df, out
+            print(f"    no Gaia l3 for sector(s) {miss}")
+    return df_prior, out
+
+
+def gaia_l3_tension(per_sector: dict, l3_fit: dict, sigma_common: float):
+    """Fitted TESS l3 against the Gaia l3_implied. per_sector: gaia_l3_prior's
+    info["per_sector"]; l3_fit: {sector: l3 the sector's model used};
+    sigma_common: the common offset's width. With r_s = l3_fit - l3_implied,
+    D = diag(prior_sigma_set^2) and w the common weights:
+    pulls r_s / prior_sigma_total; the common offset (fit - Gaia) delta =
+    sum(w r / D) / sum(w^2 / D) +- 1 / sqrt(sum(w^2 / D)) and its tension
+    delta / sqrt(sigma_common^2 + err^2); the sector scatter about it,
+    chi2_scatter = sum((r - w delta)^2 / D) with n - 1 degrees of freedom;
+    and chi2 = r^T (D + sigma_common^2 w w^T)^-1 r (n dof). None if no sector."""
+    from scipy.stats import chi2 as chi2_dist
+    secs = sorted(s for s in per_sector if s in l3_fit and np.isfinite(l3_fit[s]))
+    if not secs:
+        return None
+    r = np.array([l3_fit[s] - per_sector[s]["l3_implied"] for s in secs])
+    d = np.array([per_sector[s]["prior_sigma_set"] for s in secs]) ** 2
+    w = np.array([per_sector[s]["common_weight"] for s in secs])
+    tot = np.array([per_sector[s]["prior_sigma_total"] for s in secs])
+    pulls = r / tot
+    a = float(np.sum(w * w / d))
+    delta = float(np.sum(w * r / d) / a) if a > 0 else float("nan")
+    delta_err = float(1 / np.sqrt(a)) if a > 0 else float("nan")
+    n = len(secs)
+    chi2_sc = float(np.sum((r - w * delta) ** 2 / d))
+    cov = np.diag(d) + sigma_common ** 2 * np.outer(w, w)
+    chi2_all = float(r @ np.linalg.solve(cov, r))
+    k = int(np.argmax(np.abs(pulls)))
+    return dict(sectors=secs, pulls={int(s): float(p) for s, p in zip(secs, pulls)},
+                max_abs_pull=float(abs(pulls[k])), max_pull_sector=int(secs[k]),
+                common_offset=delta, common_offset_err=delta_err,
+                common_offset_tension=float(delta / np.hypot(sigma_common, delta_err)),
+                chi2_scatter=chi2_sc, dof_scatter=n - 1,
+                p_scatter=float(chi2_dist.sf(chi2_sc, n - 1)) if n > 1 else float("nan"),
+                chi2=chi2_all, dof=n, p=float(chi2_dist.sf(chi2_all, n)))
+
+
+def gaia_l3_tension_line(t: dict, prior_used: bool, reason: str) -> str:
+    """One-line summary of gaia_l3_tension's result."""
+    return (f"  Gaia l3 tension: {len(t['sectors'])} sector(s); common offset (fit - Gaia) "
+            f"{t['common_offset']:+.4f} +- {t['common_offset_err']:.4f} "
+            f"({t['common_offset_tension']:+.1f} sigma); sector scatter chi2 {t['chi2_scatter']:.1f}"
+            f"/{t['dof_scatter']}; max |pull| {t['max_abs_pull']:.1f} (s{t['max_pull_sector']}); "
+            f"Gaia prior {'USED' if prior_used else 'not used'} ({reason})")
 
 
 def crowding_summary(df: pd.DataFrame, warn_below=0.9, verbose=True):
@@ -1426,16 +1507,17 @@ def jackknife_fit(fitter: fit.EBFitter, theta_full, groups, band="TESS", keep_ot
         return _jk_values(sub, sub.unpack(th))
 
     rows = []
+    groups = list(groups)
+    todo = []                 # (index, sectors, sets left out, sets kept): groups actually fitted
     for i, secs in enumerate(groups):
         grp = [n for n, b in is_band.items() if b and set_sector(n) in secs]
-        if not grp:
-            continue
         rest = [n for n, b in is_band.items() if b and n not in grp]
-        if not rest:
-            continue
+        if grp and rest:
+            todo.append((i, secs, grp, rest))
+    for i, secs, grp, rest in todo:
         n_pts = int(sum(len(s.t) for s in fitter.phot if s.name in grp))
         if verbose:
-            print(f"[progress] jackknife group {len(rows) + 1} of {sum(1 for _ in groups)}", flush=True)
+            print(f"[progress] jackknife group {len(rows) + 1} of {len(todo)}", flush=True)
         row = dict(group=i + 1, sectors=[int(s) for s in secs], sets=grp, n_points=n_pts,
                    values=fit_sets(rest + other))
         if per_group:

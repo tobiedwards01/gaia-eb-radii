@@ -28,7 +28,10 @@ colour T = G - 0.430 (eq. 2) with a 0.6 mag error. Errors adopted here:
 0.10 mag for c <= 2; 0.14 mag (0.1 (+) 0.1) for c > 2 (our choice: the paper
 does not quantify the M-dwarf degradation) and outside the valid range;
 0.6 mag without a colour; T = RP with 0.3 mag if G itself is missing (our
-fallback, not TIC-8). No de-reddening (TIC-8 de-reddens first): extinction
+fallback, not TIC-8). The TARGET's T is taken from the light-curve file's
+primary header (TESSMAG: the TIC value SPOC's CROWDSAP was computed with,
+error TMAG_SIGMA_HEADER) when present, since the TIC-8 colour relation is
+poorest for the M dwarfs here; the neighbours always use eq. 1. No de-reddening (TIC-8 de-reddens first): extinction
 moves G and the colour together, and is inside these errors for the nearby,
 bright targets here.
 
@@ -51,16 +54,34 @@ sector: field-position changes of the PRF that one FLFRCSAP number does not
 capture), (iii) a pointing / WCS offset of POINTING_SIGMA_PX per axis per
 sector. The l3 draws are split into a part common to all sectors and an
 independent per-sector part (sector_contamination), since averaging many
-sectors must not shrink the shared catalogue / PSF-model error.
+sectors must not shrink the shared catalogue / PSF-model error. The common
+part is a single error source with a per-sector SENSITIVITY: the draws with
+only the shared perturbations (magnitudes, common PSF factor) give a common
+factor z (their first principal component, unit variance); each sector's
+loading l3_sigma_common_s = cov(l3_s, z) is how far its l3 moves for a
+1-sigma common error (a sector where the neighbours contribute more moves
+more), and l3_sigma_indep = sqrt(var(l3_s) - loading^2) is the rest. The fit
+then has ONE common offset parameter acting on every sector through its
+weight loading_s / median(loading) (ebfit.fit, PhotSet.l3_gaia_weight).
+
+Robustness: each light-curve file is processed in its own try; files with
+non-finite header values (CROWDSAP) or results are reported (column ok =
+False, problem) and left out of the covariance, without affecting the other
+sectors.
 
 Gaia queries go to the ESA archive's TAP sync endpoint (ADQL, CSV): the
 target's row first, then a plain CONTAINS(POINT, CIRCLE) cone around it (the
-archive times out on complex cone joins). Results are cached to disk.
+archive times out on complex cone joins), brightest first, and a COUNT(*) of
+the same cone to detect a row-limit overflow (a WARNING; the faintest are the
+ones lost). Each query is retried once. Results are cached to disk
+(written atomically; a cache without the target is ignored).
 """
 
 from __future__ import annotations
 
 import io
+import os
+import time
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -88,6 +109,9 @@ TMAG_SIGMA = 0.10               # TIC-8: true error "at most 0.1 mag in most cas
 TMAG_SIGMA_RED = 0.14           # c > 2 or outside the valid range: 0.1 (+) 0.1
 TMAG_SIGMA_NO_COLOUR = 0.6
 TMAG_SIGMA_RP_ONLY = 0.3        # no G: T = RP (our fallback)
+TMAG_SIGMA_HEADER = 0.05        # the target's TESSMAG from the FITS header (TIC); our choice
+TAP_MAXREC = 20000              # rows asked for (MAXREC); fewer than COUNT(*): overflow warning
+TAP_RETRIES = 1                 # extra attempts per query after a failure
 
 PSF_SIGMA_DEFAULT_PX = 0.95     # without FLFRCSAP: median of the FLFRCSAP-matched values
 PSF_SIGMA_RANGE_PX = (0.2, 4.0)
@@ -98,40 +122,90 @@ N_DRAWS = 400
 
 
 # ----------------------------------------------------------------- Gaia
-def tap_query(adql: str, timeout=60.0, url=GAIA_TAP_SYNC) -> pd.DataFrame:
-    """Run a synchronous ADQL query; the result as a DataFrame (CSV)."""
+def tap_query(adql: str, timeout=60.0, url=GAIA_TAP_SYNC, retries=TAP_RETRIES,
+              maxrec=TAP_MAXREC) -> pd.DataFrame:
+    """Run a synchronous ADQL query; the result as a DataFrame (CSV).
+    Retried `retries` times (after 2 s) on any error; the last error is raised."""
     data = urllib.parse.urlencode(dict(REQUEST="doQuery", LANG="ADQL", FORMAT="csv",
-                                       QUERY=adql)).encode()
-    req = urllib.request.Request(url, data=data, headers={"User-Agent": "ebfit-contamination"})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        text = r.read().decode()
-    return pd.read_csv(io.StringIO(text))
+                                       MAXREC=str(int(maxrec)), QUERY=adql)).encode()
+    for attempt in range(int(retries) + 1):
+        try:
+            req = urllib.request.Request(url, data=data,
+                                         headers={"User-Agent": "ebfit-contamination"})
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                text = r.read().decode()
+            return pd.read_csv(io.StringIO(text))
+        except Exception:
+            if attempt >= int(retries):
+                raise
+            time.sleep(2.0)
 
 
 def query_neighbours(source_id: int, radius_arcmin=SEARCH_RADIUS_ARCMIN, cache_dir=None,
                      timeout=60.0, refresh=False) -> pd.DataFrame:
     """Gaia DR3 sources within radius_arcmin of `source_id` (the target
     included, flagged by column is_target). Cached as
-    cache_dir/gaia_neighbours_<id>_r<radius>_cache.csv (gitignored data/*_cache.csv)."""
+    cache_dir/gaia_neighbours_<id>_r<radius>_cache.csv (gitignored data/*_cache.csv);
+    a cache file that cannot be read or lacks the target is ignored (re-queried).
+    nb.attrs["overflow"]: (rows returned, rows in the cone) if the archive's row
+    limit cut the result (the faintest dropped: rows come brightest first)."""
     cache = None
     if cache_dir is not None:
         cache = Path(cache_dir) / f"gaia_neighbours_{int(source_id)}_r{radius_arcmin:g}_cache.csv"
         if cache.exists() and not refresh:
-            return pd.read_csv(cache)
+            try:
+                nb = pd.read_csv(cache)
+                if (nb.source_id == int(source_id)).sum() == 1:
+                    return nb
+            except Exception:
+                pass
+            print(f"  WARNING: Gaia neighbour cache {cache.name} unreadable or without the "
+                  "target: querying again")
     cols = ", ".join(GAIA_COLUMNS)
     t = tap_query(f"SELECT {cols} FROM {GAIA_TABLE} WHERE source_id = {int(source_id)}", timeout)
     if not len(t):
         raise LookupError(f"Gaia DR3 source {source_id} not found")
     ra0, dec0 = float(t.ra.iloc[0]), float(t.dec.iloc[0])
-    nb = tap_query(f"SELECT {cols} FROM {GAIA_TABLE} WHERE 1 = CONTAINS(POINT('ICRS', ra, dec), "
-                   f"CIRCLE('ICRS', {ra0!r}, {dec0!r}, {radius_arcmin / 60.0!r}))", timeout)
+    cone = (f"FROM {GAIA_TABLE} WHERE 1 = CONTAINS(POINT('ICRS', ra, dec), "
+            f"CIRCLE('ICRS', {ra0!r}, {dec0!r}, {radius_arcmin / 60.0!r}))")
+    nb = tap_query(f"SELECT TOP {TAP_MAXREC} {cols} {cone} ORDER BY phot_g_mean_mag ASC", timeout)
+    nb = _check_overflow(nb, cone, timeout)
     if not (nb.source_id == int(source_id)).any():
         nb = pd.concat([t, nb], ignore_index=True)
     nb["is_target"] = nb.source_id == int(source_id)
     if cache is not None:
-        cache.parent.mkdir(parents=True, exist_ok=True)
-        nb.to_csv(cache, index=False)
+        write_csv_atomic(nb, cache)
     return nb
+
+
+def _check_overflow(nb, cone, timeout):
+    """Compare the rows returned with COUNT(*) over the same cone; WARNING and
+    nb.attrs["overflow"] = (returned, total) when the row limit cut the result.
+    A failed count is not fatal (no check)."""
+    try:
+        total = int(tap_query(f"SELECT COUNT(*) AS n {cone}", timeout).iloc[0, 0])
+    except Exception as err:
+        print(f"  NOTE: Gaia cone COUNT(*) failed ({type(err).__name__}): row-limit check skipped")
+        return nb
+    if total > len(nb):
+        print(f"  WARNING: Gaia TAP row limit: {len(nb)} of {total} sources in the cone returned "
+              "(the faintest are missing): contamination slightly underestimated")
+        nb.attrs["overflow"] = (len(nb), total)
+    return nb
+
+
+def write_csv_atomic(df: pd.DataFrame, path):
+    """Write df to path via a temporary file in the same directory and an
+    atomic rename, so a crash never leaves a truncated cache behind."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    try:
+        df.to_csv(tmp, index=False)
+        os.replace(tmp, path)
+    finally:
+        if tmp.exists():
+            tmp.unlink()
 
 
 def propagate(ra, dec, pmra, pmdec, ref_epoch, epoch):
@@ -182,20 +256,27 @@ def tess_mag(g, bp_rp, rp=None):
 def read_aperture(path) -> dict:
     """From a SPOC light-curve file: sector, the optimal-aperture mask
     (bit APERTURE_BIT of the APERTURE image, [row, col]), its WCS, CROWDSAP,
-    FLFRCSAP, the mid-time (BTJD and Julian year) and the exposure time [s]."""
+    FLFRCSAP, the target's TESSMAG (primary header; NaN if absent), the
+    mid-time (BTJD and Julian year) and the exposure time [s]. Header values
+    that are missing or not numbers come back as NaN."""
     from astropy.io import fits
     from astropy.wcs import WCS
     with fits.open(path) as h:
         h0, h1, h2 = h[0].header, h[1].header, h["APERTURE"].header
         img = np.asarray(h["APERTURE"].data)
         wcs = WCS(h2)
-    tmid = 0.5 * (float(h1["TSTART"]) + float(h1["TSTOP"]))
-    num = lambda v: float(v) if v is not None else float("nan")  # noqa: E731
-    texp = h1.get("TIMEDEL")
+
+    def num(v):
+        try:
+            return float(v)
+        except (TypeError, ValueError):
+            return float("nan")
+    tmid = 0.5 * (num(h1.get("TSTART")) + num(h1.get("TSTOP")))
+    texp = num(h1.get("TIMEDEL"))
     return dict(file=str(path), sector=int(h0.get("SECTOR", h1.get("SECTOR", -1))),
                 mask=(img & APERTURE_BIT) > 0, wcs=wcs, crowdsap=num(h1.get("CROWDSAP")),
-                flfrcsap=num(h1.get("FLFRCSAP")), tmid_btjd=tmid, epoch=float(btjd_to_jyear(tmid)),
-                exptime_s=num(texp) * 86400.0 if texp is not None else float("nan"))
+                flfrcsap=num(h1.get("FLFRCSAP")), tessmag=num(h0.get("TESSMAG")),
+                tmid_btjd=tmid, epoch=float(btjd_to_jyear(tmid)), exptime_s=texp * 86400.0)
 
 
 def aperture_fractions(x, y, sigma, mask):
@@ -253,20 +334,56 @@ def l3_from_contamination(crowdsap, C):
 
 
 # ----------------------------------------------------------------- per sector
+def _common_loadings(L_common, L_total):
+    """Per-file loading on the single common error factor and the
+    independent rest. L_common, L_total: (draws, files) l3 draws with only the
+    shared perturbations, and with all of them (same random numbers). z = the
+    first principal component of L_common scaled to unit variance (sign: the
+    loadings sum to >= 0); loading_s = cov(L_total[:, s], z), indep_s =
+    sqrt(max(var(L_total[:, s]) - loading_s^2, 0)). One file: z is its own
+    common draws."""
+    Lc = L_common - L_common.mean(axis=0)
+    Lt = L_total - L_total.mean(axis=0)
+    if Lc.shape[1] == 1:
+        u = np.ones(1)
+    else:
+        cov = Lc.T @ Lc / Lc.shape[0]
+        w, v = np.linalg.eigh(cov)
+        u = v[:, -1]
+    z = Lc @ u
+    sd = float(np.std(z))
+    if not np.isfinite(sd) or sd == 0:
+        return np.zeros(Lt.shape[1]), np.std(Lt, axis=0)
+    z = z / sd
+    load = Lt.T @ z / Lt.shape[0]
+    if np.sum(load) < 0:
+        load = -load
+    indep = np.sqrt(np.clip(np.var(Lt, axis=0) - load ** 2, 0.0, None))
+    return load, indep
+
+
 def sector_contamination(lc_files, source_id, neighbours: pd.DataFrame | None = None,
                          cache_dir=None, radius_arcmin=SEARCH_RADIUS_ARCMIN, n_draws=N_DRAWS,
                          seed=1, timeout=60.0, verbose=False):
     """C_true and the implied l3 for each light-curve file.
 
     Returns (rows, info): rows a DataFrame, one per file, with sector, file,
-    exptime_s, crowdsap, flfrcsap, psf_sigma_px (nominal), psf_matched (True:
-    from FLFRCSAP), C_true (nominal), C_sigma, l3_implied (nominal), l3_sigma
-    (total), l3_sigma_indep (the per-sector part), frac_target (enclosed
-    fraction of the target, nominal), n_stars (Gaia sources with any flux in
-    the aperture above 1e-5 of the target's), top_contaminants (source_id:
-    flux in the aperture / the target's flux, the largest three); info a dict
-    with l3_sigma_common (the part shared by all files), the target's Gaia
-    row, n_neighbours and the error model's settings.
+    ok (False: left out, see problem), exptime_s, crowdsap, flfrcsap,
+    psf_sigma_px (nominal), psf_matched (True: from FLFRCSAP), C_true
+    (nominal), C_sigma, l3_implied (nominal), l3_sigma (total),
+    l3_sigma_common (the file's loading on the common error factor: how far
+    its l3 moves for a 1-sigma common error), l3_sigma_indep (the
+    independent rest), frac_target (enclosed fraction of the target,
+    nominal), n_stars (Gaia sources with any flux in the aperture above 1e-5
+    of the target's), top_contaminants (source_id: flux in the aperture / the
+    target's flux, the largest three); info a dict with l3_sigma_common (the
+    median loading over the usable files), the target's Gaia row (T from the
+    header TESSMAG if present), n_neighbours, failed files and the error
+    model's settings.
+
+    Each file is processed in its own try: an unreadable file, a non-finite
+    CROWDSAP or a non-finite result marks that file (ok False, problem) and
+    leaves it out of the covariance; the other files are unaffected.
 
     neighbours: query_neighbours' result (queried, and cached under
     cache_dir, if None)."""
@@ -277,37 +394,66 @@ def sector_contamination(lc_files, source_id, neighbours: pd.DataFrame | None = 
     if is_t.sum() != 1:
         raise ValueError(f"target {source_id} not (uniquely) in the neighbour table")
     T0, sT, meth = tess_mag(nb.phot_g_mean_mag, nb.bp_rp, nb.phot_rp_mean_mag)
+    aps, rows, failed = [], [], []
+    for f in lc_files:
+        try:
+            aps.append(read_aperture(f))
+        except Exception as err:          # unreadable file: report, carry on
+            failed.append(dict(file=str(f), problem=f"{type(err).__name__}: {err}"))
+    hdr_T = [a["tessmag"] for a in aps if np.isfinite(a.get("tessmag", np.nan))]
+    if hdr_T:   # the target's T as the TIC (and so SPOC's CROWDSAP) has it
+        T0, sT, meth = T0.copy(), sT.copy(), meth.copy()
+        T0[is_t], sT[is_t], meth[is_t] = float(np.median(hdr_T)), TMAG_SIGMA_HEADER, "header_tessmag"
     rng = np.random.default_rng(seed)
     n = len(nb)
     dmag = rng.normal(size=(n_draws, n)) * np.nan_to_num(sT)     # common to all files
     lnpsf_c = rng.normal(size=n_draws) * PSF_LNSIGMA_COMMON
-    aps = [read_aperture(f) for f in lc_files]
-    rows, l3_draws = [], []
+    l3_draws, l3_common_draws, used = [], [], []
     for ap in aps:
-        ra, dec = propagate(nb.ra, nb.dec, nb.pmra, nb.pmdec, nb.ref_epoch, ap["epoch"])
-        x, y = ap["wcs"].world_to_pixel_values(ra, dec)
-        x, y = np.asarray(x, float), np.asarray(y, float)
-        mask = ap["mask"]
-        if not mask.any():
-            continue
-        s0 = match_psf_sigma(x[is_t][0], y[is_t][0], mask, ap["flfrcsap"])
-        matched = s0 is not None
-        s0 = s0 if matched else PSF_SIGMA_DEFAULT_PX
-        C0, ft, fin = contamination(T0, x, y, is_t, s0, mask)
-        l30 = float(l3_from_contamination(ap["crowdsap"], C0))
-        # Monte Carlo: magnitudes and the common PSF factor shared, the rest per file
+        base = dict(sector=ap["sector"], file=ap["file"], exptime_s=ap["exptime_s"],
+                    crowdsap=ap["crowdsap"], flfrcsap=ap["flfrcsap"], epoch=ap["epoch"])
+        # the per-file random numbers are drawn first, so that a failing file does not
+        # change the draws of the next ones
         lnpsf_s = rng.normal(size=n_draws) * PSF_LNSIGMA_SECTOR
         dxy = rng.normal(size=(n_draws, 2)) * POINTING_SIGMA_PX
-        Cd = np.empty(n_draws)
-        for d in range(n_draws):
-            Cd[d] = contamination(T0 + dmag[d], x + dxy[d, 0], y + dxy[d, 1], is_t,
-                                  s0 * np.exp(lnpsf_c[d] + lnpsf_s[d]), mask)[0]
-        l3d = l3_from_contamination(ap["crowdsap"], Cd)
+        try:
+            if not np.isfinite(ap["crowdsap"]):
+                raise ValueError("CROWDSAP missing or not finite")
+            if not np.isfinite(ap["epoch"]):
+                raise ValueError("TSTART/TSTOP missing")
+            mask = ap["mask"]
+            if not mask.any():
+                raise ValueError("empty optimal aperture")
+            ra, dec = propagate(nb.ra, nb.dec, nb.pmra, nb.pmdec, nb.ref_epoch, ap["epoch"])
+            x, y = ap["wcs"].world_to_pixel_values(ra, dec)
+            x, y = np.asarray(x, float), np.asarray(y, float)
+            if not (np.isfinite(x[is_t]).all() and np.isfinite(y[is_t]).all()):
+                raise ValueError("target position not finite")
+            s0 = match_psf_sigma(x[is_t][0], y[is_t][0], mask, ap["flfrcsap"])
+            matched = s0 is not None
+            s0 = s0 if matched else PSF_SIGMA_DEFAULT_PX
+            C0, ft, fin = contamination(T0, x, y, is_t, s0, mask)
+            l30 = float(l3_from_contamination(ap["crowdsap"], C0))
+            # Monte Carlo: magnitudes and the common PSF factor shared, the rest per file;
+            # Cc with the shared perturbations only (for the common factor's loadings)
+            Cd, Cc = np.empty(n_draws), np.empty(n_draws)
+            for d in range(n_draws):
+                Cd[d] = contamination(T0 + dmag[d], x + dxy[d, 0], y + dxy[d, 1], is_t,
+                                      s0 * np.exp(lnpsf_c[d] + lnpsf_s[d]), mask)[0]
+                Cc[d] = contamination(T0 + dmag[d], x, y, is_t, s0 * np.exp(lnpsf_c[d]), mask)[0]
+            l3d = l3_from_contamination(ap["crowdsap"], Cd)
+            l3c = l3_from_contamination(ap["crowdsap"], Cc)
+            if not (np.isfinite(l30) and np.isfinite(l3d).all() and np.isfinite(l3c).all()):
+                raise ValueError("non-finite contamination / l3")
+        except Exception as err:
+            rows.append(dict(base, ok=False, problem=f"{type(err).__name__}: {err}"))
+            continue
         l3_draws.append(l3d)
+        l3_common_draws.append(l3c)
+        used.append(len(rows))
         rel = fin                        # flux in the aperture / the target's total flux
         order = [i for i in np.argsort(-rel) if not is_t[i]][:3]
-        rows.append(dict(sector=ap["sector"], file=ap["file"], exptime_s=ap["exptime_s"],
-                         crowdsap=ap["crowdsap"], flfrcsap=ap["flfrcsap"], epoch=ap["epoch"],
+        rows.append(dict(base, ok=True, problem="",
                          psf_sigma_px=float(s0), psf_matched=bool(matched), frac_target=ft,
                          C_true=float(C0), C_sigma=float(np.std(Cd)), l3_implied=l30,
                          l3_sigma=float(np.std(l3d)),
@@ -315,28 +461,40 @@ def sector_contamination(lc_files, source_id, neighbours: pd.DataFrame | None = 
                          top_contaminants={str(int(nb.source_id[i])): float(rel[i]) for i in order
                                            if rel[i] > 0}))
     out = pd.DataFrame(rows)
-    sig_c = 0.0
+    for c in ("l3_implied", "l3_sigma", "C_true", "C_sigma", "l3_sigma_common", "l3_sigma_indep"):
+        if c not in out:
+            out[c] = np.nan
+    sig_c = float("nan")
     if l3_draws:
-        L = np.array(l3_draws).T                       # draws x files
-        cov = np.atleast_2d(np.cov(L, rowvar=False, ddof=0))
-        k = cov.shape[0]
-        sig_c = float(np.sqrt(max(np.mean(cov[~np.eye(k, dtype=bool)]), 0.0))) if k > 1 else \
-            float(np.sqrt(cov[0, 0]))                  # one file: all of it is "common"
-        out["l3_sigma_indep"] = np.sqrt(np.clip(np.diag(cov) - sig_c ** 2, 0.0, None))
+        load, indep = _common_loadings(np.array(l3_common_draws).T, np.array(l3_draws).T)
+        out.loc[used, "l3_sigma_common"] = load
+        out.loc[used, "l3_sigma_indep"] = indep
+        sig_c = float(np.median(np.abs(load)))
     tgt = nb[is_t].iloc[0]
     info = dict(l3_sigma_common=sig_c, n_neighbours=int(n - 1), radius_arcmin=radius_arcmin,
+                n_files=len(lc_files), n_used=len(used),
+                failed_files=failed + [dict(file=r["file"], problem=r["problem"])
+                                       for r in rows if not r["ok"]],
+                tap_overflow=list(nb.attrs["overflow"]) if "overflow" in nb.attrs else None,
                 target=dict(source_id=int(tgt.source_id), ra=float(tgt.ra), dec=float(tgt.dec),
                             pmra=float(tgt.pmra), pmdec=float(tgt.pmdec),
                             G=float(tgt.phot_g_mean_mag), bp_rp=float(tgt.bp_rp),
-                            T=float(T0[is_t][0]), T_method=str(meth[is_t][0])),
+                            T=float(T0[is_t][0]), T_method=str(meth[is_t][0]),
+                            T_tic8=float(tess_mag(tgt.phot_g_mean_mag, tgt.bp_rp,
+                                                  tgt.phot_rp_mean_mag)[0][0])),
                 error_model=dict(psf_lnsigma_common=PSF_LNSIGMA_COMMON,
                                  psf_lnsigma_sector=PSF_LNSIGMA_SECTOR,
                                  pointing_sigma_px=POINTING_SIGMA_PX, n_draws=n_draws,
-                                 tmag="TIC-8, Stassun et al. 2019 eq. 1-2"))
+                                 tmag="TIC-8, Stassun et al. 2019 eq. 1-2 (neighbours); "
+                                      "target: header TESSMAG if present",
+                                 common="one factor, per-file loadings (l3_sigma_common)"))
     if verbose and len(out):
         print(f"  Gaia DR3 contamination ({n - 1} neighbours within {radius_arcmin:g}'; target "
-              f"T = {info['target']['T']:.2f}):")
+              f"T = {info['target']['T']:.2f} ({info['target']['T_method']})):")
         for _, r in out.iterrows():
+            if not r.ok:
+                print(f"    s{r.sector:<3d} not used: {r.problem}")
+                continue
             print(f"    s{r.sector:<3d} C_true {100 * r.C_true:5.2f} +- {100 * r.C_sigma:4.2f}%  "
                   f"CROWDSAP {r.crowdsap:.4f}  l3_implied {r.l3_implied:+.4f} +- {r.l3_sigma:.4f}  "
                   f"PSF sigma {r.psf_sigma_px:.2f} px{'' if r.psf_matched else ' (default)'}")

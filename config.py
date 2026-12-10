@@ -5,12 +5,14 @@ on 2 Dec 2026 and this pipeline was written without access to the archive, so
 run scripts/00_explore_schema.py first and fix these if names differ.
 """
 
+import os
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 DATA = ROOT / "data"
 EPOCHS = DATA / "epochs"
-RESULTS = ROOT / "results"
+# results/<source_id>/; the environment variable EBFIT_RESULTS redirects it (tests, scratch runs)
+RESULTS = Path(os.environ["EBFIT_RESULTS"]) if os.environ.get("EBFIT_RESULTS") else ROOT / "results"
 
 # ---------------------------------------------------------------- Gaia release
 # "gaiadr4" for the new data. "gaiadr3" also works for testing the pipeline
@@ -131,29 +133,43 @@ CROWDSAP_WARN = 0.9
 # sector. On 2054464556287815168 (CROWDSAP 0.53-0.63) per-sector l3 (-0.015 to
 # -0.099) raised 2 ln L by ~10800 for 6 more parameters over one band l3.
 L3_PER_SET_IF_CROWDED = True
-# Physically based TESS third-light prior (ebfit/contamination.py; driver
-# --no-gaia-l3-prior to switch off). Per sector, the true contamination
-# C_true of the SPOC aperture is computed from the Gaia DR3 neighbours (proper
-# motions to the sector's mid-time, the APERTURE WCS and mask, TIC-8 T mags,
+# Physically based TESS third light (ebfit/contamination.py). Per sector, the
+# true contamination C_true of the SPOC aperture is computed from the Gaia DR3
+# neighbours (proper motions to the sector's mid-time, the APERTURE WCS and
+# mask, TIC-8 T mags for the neighbours and the header TESSMAG for the target,
 # a Gaussian PSF matched to FLFRCSAP), and l3_implied = CROWDSAP / (1 -
-# C_true) - 1. Each sector's l3 then has a prior around l3_implied + a common
-# offset l3_TESS: the offset's width is the error shared by all sectors (T
-# mags, PSF shape), the per-sector width the independent rest (pointing,
-# field-dependent PSF), each at least the floor below (unmodelled: SPOC
-# background errors, sources below Gaia's limit, the PRF's far wings). Without
-# a result (offline, no light-curve files) the CROWDSAP-based prior is used.
+# C_true) - 1. It is ALWAYS computed as a diagnostic when the light-curve
+# files are there (L3_GAIA_DIAGNOSTIC): summary.json 'tess_l3_gaia' holds the
+# per-sector values, the fitted-minus-implied pulls and a tension summary.
+# As a PRIOR on the fit it is off by default (L3_PRIOR_FROM_GAIA = False;
+# driver --gaia-l3-prior / --no-gaia-l3-prior), except for crowded targets
+# (median CROWDSAP < CROWDSAP_WARN, L3_GAIA_PRIOR_IF_CROWDED), where it
+# carries real information. With the prior:
+#   --fit-l3 TESS (default): l3_TESS is ONE common offset d (prior 0 +- the
+#     shared error: T mags, PSF shape), acting on each sector with its own
+#     sensitivity w_s (from the Monte Carlo: how far that sector's l3 moves
+#     for a 1-sigma common error), plus per-sector l3_tess_s<N> with priors
+#     l3_implied + w_s d +- the independent rest (pointing, field-dependent
+#     PSF); the common error is never folded into the per-sector widths.
+#   --fit-l3 with no bands: l3 fixed at l3_implied per sector (no free l3).
+# Floors (unmodelled: SPOC background errors, sources below Gaia's limit, the
+# PRF's far wings): L3_GAIA_SIGMA_FLOOR on the common width,
+# L3_GAIA_SET_SIGMA_FLOOR per sector. --require-gaia-l3 (batch runs) fails
+# instead of falling back when the Gaia l3 cannot be computed.
 # CM Dra: C_true 1.7-2.6% (the white dwarf ~1.5-2%, a G 17 background star
 # 0.4%) vs SPOC's 2.5-3.2%, so l3_implied -0.001 to -0.011.
-L3_PRIOR_FROM_GAIA = True
+L3_GAIA_DIAGNOSTIC = True
+L3_PRIOR_FROM_GAIA = False
+L3_GAIA_PRIOR_IF_CROWDED = True
 L3_GAIA_SEARCH_ARCMIN = 2.5
 L3_GAIA_TIMEOUT_S = 60.0
-L3_GAIA_SIGMA_FLOOR = 0.005       # common part
-L3_GAIA_SET_SIGMA_FLOOR = 0.003   # per sector
+L3_GAIA_SIGMA_FLOOR = 0.005       # common offset's width
+L3_GAIA_SET_SIGMA_FLOOR = 0.01    # per sector
 L3_GAIA_CACHE_DIR = DATA          # gaia_neighbours_<id>_r<radius>_cache.csv (gitignored)
-# ... and with that prior TESS third light is fitted per sector by default:
-# CROWDSAP and the aperture change from sector to sector and so does
-# l3_implied (CM Dra: -0.001 to -0.011), while the common offset carries the
-# shared error once, so 25 sectors do not average it down.
+# ... and with that prior (and --fit-l3 TESS) TESS third light is fitted per
+# sector by default: CROWDSAP and the aperture change from sector to sector
+# and so does l3_implied (CM Dra: -0.001 to -0.011), while the common offset
+# carries the shared error once, so 25 sectors do not average it down.
 L3_PER_SET_WITH_GAIA_PRIOR = True
 # The MCMC samples the posterior marginalised over those baseline
 # coefficients (exact Gaussian integral, flat priors); the MAP fit profiles them.
@@ -177,16 +193,18 @@ JACKKNIFE_GROUPS = 4
 # the prior only for a known, uncorrected contaminant.
 THIRD_LIGHT_PRIOR_SIGMA = 0.05
 # Bands whose third light is fitted by default (--fit-l3 overrides; give
-# --fit-l3 with no bands to fix all at THIRD_LIGHT). TESS by default: fixing l3
+# --fit-l3 with no bands to fix all at THIRD_LIGHT: no free l3 at all, so no
+# per-set l3 either). TESS by default: fixing l3
 # = 0 is a strong hidden prior. On CM Dra the free fit gives l3 = -0.027
 # (CROWDSAP 0.97: about the 3% SPOC subtracted), 2 ln L higher by 751, k =
 # 0.9454 (Martin et al. 2024: 0.9450; 0.9642 with l3 = 0) and power-2 LD back
 # at the table values (with l3 = 0 the LD ran away to I(0) ~ -0.35 to fake
 # the dilution); likewise 1865220153958197504 (l3 = -0.064, CROWDSAP 0.95, 2 ln
 # L +990). Where l3 is not needed it stays near 0 (two targets: -0.006).
-# With the Gaia l3 prior (L3_PRIOR_FROM_GAIA) l3_TESS is the common offset
-# from the per-sector l3_implied, and THIRD_LIGHT / --fit-l3 with no bands
-# fix that offset (so l3 = l3_implied per sector, not 0).
+# With the Gaia l3 prior in use, l3_TESS is the common offset from the
+# per-sector l3_implied (summary.json tess_crowding.l3_map["l3_TESS"] is then
+# that offset, not a third light), and --fit-l3 with no bands fixes l3 at
+# l3_implied per sector (not 0).
 FIT_L3_BANDS = ("TESS",)
 # Model outlying epoch RVs (free fraction f_out_rv, see ebfit/fit.py) instead
 # of letting a few wild Gaia RVs inflate the RV jitter and so K1, K2 errors.

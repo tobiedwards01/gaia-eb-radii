@@ -624,14 +624,18 @@ def test_per_set_l3_bounds_and_prior_sigma_from_crowdsap():
     assert sub.l3_bounds("l3_tess_s10")[0] == pytest.approx(-0.515)
 
 
-def _gaia_fitter(per_set=True, fit_l3=True, **extra):
+def _gaia_fitter(per_set=True, fit_l3=True, weight=1.0, gaia=True, **extra):
     """Two sectors, CROWDSAP 0.97; sector 10 has a Gaia-based l3 of -0.01
-    (per-set error 0.003, common 0.006), sector 11 none."""
+    (per-set error 0.003, common 0.006, common weight `weight`), sector 11 none.
+    gaia=False: the frames carry no l3_gaia columns (prior not in use)."""
     raw = _tess(starts=(95.0, 495.0), days=3.0, noise=1e-3)
     s10 = raw.sector == 10
-    raw = raw.assign(crowdsap=0.97, l3_gaia=np.where(s10, -0.01, np.nan),
-                     l3_gaia_sigma=np.where(s10, 0.003, np.nan),
-                     l3_gaia_sigma_common=np.where(s10, 0.006, np.nan))
+    raw = raw.assign(crowdsap=0.97)
+    if gaia:
+        raw = raw.assign(l3_gaia=np.where(s10, -0.01, np.nan),
+                         l3_gaia_sigma=np.where(s10, 0.003, np.nan),
+                         l3_gaia_weight=np.where(s10, weight, np.nan),
+                         l3_gaia_sigma_common=np.where(s10, 0.006, np.nan))
     sets, _ = pipeline.eclipse_window_sets(raw, _guess(), verbose=False)
     f = pipeline.make_fitter(sets, None, config, priors=KPRI, fit_l3=["TESS"] if fit_l3 else [],
                              band_options={"TESS": dict(POWER2, l3_per_set=per_set, **extra)})
@@ -643,7 +647,7 @@ def test_gaia_l3_prior_wiring_per_set():
     f, p = _gaia_fitter()
     b = f.bands["TESS"]
     s10, s11 = f.phot
-    assert b.l3_from_gaia and b.l3_sigma == pytest.approx(0.006)        # common part, > floor
+    assert b.l3_from_gaia and b.l3_sigma == pytest.approx(0.006) and b.l3 == 0.0   # offset: 0 +- common
     assert s10.l3_gaia == pytest.approx(-0.01) and np.isnan(s11.l3_gaia)
     # per-set start: Gaia value + the band's offset; no Gaia value: the band value
     assert p["l3_tess_s10"] == pytest.approx(-0.008) and p["l3_tess_s11"] == pytest.approx(0.002)
@@ -658,25 +662,38 @@ def test_gaia_l3_prior_wiring_per_set():
     assert f2.log_prob(f.initial_vector(p)) == pytest.approx(f.log_prob(f.initial_vector(p)))
 
 
-def test_gaia_l3_prior_wiring_band_offset_fixed_and_off(monkeypatch):
+def test_gaia_l3_common_offset_acts_with_per_sector_weight():
+    """B5: one common offset d, each sector with its own sensitivity w_s."""
+    f, p = _gaia_fitter(per_set=False, weight=2.5)
+    q = dict(p, l3_TESS=0.004)
+    assert f.third_light(q, f.phot[0]) == pytest.approx(-0.01 + 2.5 * 0.004)
+    assert f.third_light(q, f.phot[1]) == pytest.approx(0.004)          # no Gaia value
+    f, p = _gaia_fitter(per_set=True, weight=2.5)
+    assert p["l3_tess_s10"] == pytest.approx(-0.01 + 2.5 * 0.002)
+    c, sig = f.l3_set_prior(dict(p, l3_TESS=0.004), f.phot[0])
+    assert c == pytest.approx(-0.01 + 2.5 * 0.004) and sig == pytest.approx(0.003)
+
+
+def test_gaia_l3_prior_wiring_band_offset_fixed_and_off():
     # one common offset: sector l3 = l3_gaia + l3_TESS (no Gaia value: l3_TESS)
     f, p = _gaia_fitter(per_set=False)
     assert "l3_tess_s10" not in f.names
     q = dict(p, l3_TESS=0.003)
     assert f.third_light(q, f.phot[0]) == pytest.approx(-0.007)
     assert f.third_light(q, f.phot[1]) == pytest.approx(0.003)
-    # offset fixed (THIRD_LIGHT = 0): l3 = l3_gaia; per set, the prior widens by the common part
+    # B2: l3 not fitted: fixed at l3_implied, no l3 parameter at all
     f, p = _gaia_fitter(per_set=False, fit_l3=False)
+    assert not any(n.startswith("l3_") for n in f.names)
     assert f.third_light(p, f.phot[0]) == pytest.approx(-0.01)
+    # never fold the common width into a per-set width (even with the offset fixed)
     f, p = _gaia_fitter(per_set=True, fit_l3=False)
-    assert f.l3_set_prior(p, f.phot[0]) == (pytest.approx(-0.01), pytest.approx(np.hypot(0.003, 0.006)))
+    assert f.l3_set_prior(p, f.phot[0]) == (pytest.approx(-0.01), pytest.approx(0.003))
     # the systematics variant fixes l3 at 0 for real (no Gaia offsets either)
     sub = pipeline.variant_fitter(f, {"TESS": dict(fit_l3=False, l3_per_set=False, l3=0.0,
                                                    l3_from_gaia=False)})
     assert sub.third_light(pipeline.fill_guess(sub, p), sub.phot[0]) == 0.0
-    # switched off in the config: the columns are ignored
-    monkeypatch.setattr(config, "L3_PRIOR_FROM_GAIA", False)
-    f, p = _gaia_fitter(per_set=False)
+    # prior not in use (no l3_gaia columns, whatever the config): the ordinary band l3
+    f, p = _gaia_fitter(per_set=False, gaia=False)
     assert not f.bands["TESS"].l3_from_gaia and f.bands["TESS"].l3_sigma == config.THIRD_LIGHT_PRIOR_SIGMA
     assert f.third_light(dict(p, l3_TESS=0.003), f.phot[0]) == pytest.approx(0.003)
 
@@ -687,15 +704,41 @@ def test_systematics_l3_fixed_0_runs_with_only_a_gaia_l3():
     assert "l3_fixed_0" in res
 
 
-def test_driver_gaia_l3_prior_flag_and_per_set_default():
+def test_driver_gaia_l3_prior_flags_and_choice(monkeypatch):
+    """B1: the prior is off by default, on for crowded targets (median CROWDSAP
+    < 0.9), and the flags override; --require-gaia-l3 exists."""
     drv = _driver()
     ap = drv.make_parser()
-    assert ap.parse_args(["--id", "1"]).no_gaia_l3_prior is False
-    assert ap.parse_args(["--id", "1", "--no-gaia-l3-prior"]).no_gaia_l3_prior is True
+    a = ap.parse_args(["--id", "1"])
+    assert not a.no_gaia_l3_prior and not a.gaia_l3_prior and not a.require_gaia_l3
+    assert ap.parse_args(["--id", "1", "--require-gaia-l3"]).require_gaia_l3
+    with pytest.raises(SystemExit):
+        ap.parse_args(["--id", "1", "--gaia-l3-prior", "--no-gaia-l3-prior"])
+    assert config.L3_PRIOR_FROM_GAIA is False and config.L3_GAIA_SET_SIGMA_FLOOR == 0.01
+    calm = {10: dict(crowdsap=0.97), 11: dict(crowdsap=0.95)}
+    crowded = {10: dict(crowdsap=0.6), 11: dict(crowdsap=0.7), 12: dict(crowdsap=0.97)}
+    used, why = drv.gaia_prior_choice(a, calm)
+    assert not used and "default" in why
+    used, why = drv.gaia_prior_choice(a, crowded)
+    assert used and "crowded" in why
+    assert drv.gaia_prior_choice(ap.parse_args(["--id", "1", "--gaia-l3-prior"]), calm)[0]
+    assert not drv.gaia_prior_choice(ap.parse_args(["--id", "1", "--no-gaia-l3-prior"]), crowded)[0]
+    monkeypatch.setattr(config, "L3_GAIA_PRIOR_IF_CROWDED", False)
+    assert not drv.gaia_prior_choice(a, crowded)[0]
+
+
+def test_driver_fit_l3_none_means_no_per_set_l3():
+    """B2: --fit-l3 with no bands: l3 fixed, no per-set l3 by default (crowded or
+    Gaia prior); with TESS free, per-set l3 under the Gaia prior."""
+    drv = _driver()
     calm = {10: dict(crowdsap=0.97)}
-    assert "TESS" in drv.default_l3_per_set(calm, gaia_prior=True)
-    assert "TESS" not in drv.default_l3_per_set(calm, gaia_prior=False)
-    assert config.L3_PRIOR_FROM_GAIA and config.L3_PER_SET_WITH_GAIA_PRIOR
+    crowded = {10: dict(crowdsap=0.6)}
+    assert "TESS" in drv.default_l3_per_set(calm, gaia_prior=True, fit_l3=["TESS"])
+    assert "TESS" not in drv.default_l3_per_set(calm, gaia_prior=False, fit_l3=["TESS"])
+    assert "TESS" not in drv.default_l3_per_set(calm, gaia_prior=True, fit_l3=[])
+    assert "TESS" not in drv.default_l3_per_set(crowded, gaia_prior=True, fit_l3=[])
+    assert "--fit-l3" in drv.make_parser().format_help() and \
+        "no per-set l3" in " ".join(drv.make_parser().format_help().split())
 
 
 def test_unphysical_l3_warning_and_escalation(capsys):

@@ -88,7 +88,7 @@ Flags beyond the basics (`--no-tess`, `--bands`, `--nsteps`, `--burn`):
 |---|---|
 | `--map-only` | Stop after the best fit, with no uncertainties. Use it to check the plots before the long MCMC |
 | `--fit-ld <bands>` | Free limb darkening for the listed bands (e.g. `TESS`), as Kipping (2013) q1/q2 with one law for both stars |
-| `--fit-l3 <bands>` | Free third light for the listed bands with a Gaussian prior (mean `THIRD_LIGHT`, sigma `THIRD_LIGHT_PRIOR_SIGMA` = 0.05), either sign. Default `TESS` (`config.FIT_L3_BANDS`, see "Third light and crowding" below); `--fit-l3` with no bands fixes all |
+| `--fit-l3 <bands>` | Free third light for the listed bands with a Gaussian prior (mean `THIRD_LIGHT`, sigma `THIRD_LIGHT_PRIOR_SIGMA` = 0.05), either sign. Default `TESS` (`config.FIT_L3_BANDS`, see "Third light and crowding" below); `--fit-l3` with no bands fixes all: no free l3 and no per-set l3 (l3 = `THIRD_LIGHT`, or with the Gaia l3 prior each sector's l3_implied) |
 | `--ld-i0-min [x]` | Limit the fitted power-2 limb intensity I(0) = h1 − h2 to ≥ x (default x: `LD_I0_MIN` = −0.05). Off by default (`LD_I0_CONSTRAIN`): see "Limb-darkening sanity" below |
 | `--window-inflate <x>` | Eclipse-window half-width in units of (r1 + r2) of projected separation (default `WINDOW_INFLATE` = 2). Widen it for long-cadence FFI data |
 | `--min-side <n>` | Fixed minimum number of out-of-eclipse points on each side of a kept eclipse (default: adaptive, see below) |
@@ -99,8 +99,10 @@ Flags beyond the basics (`--no-tess`, `--bands`, `--nsteps`, `--burn`):
 | `--teff <K>` | System Teff for the LD tables (default: from Gaia BP-RP via the Mamajek dwarf sequence; the secondary's Teff follows from the fitted surface-brightness ratio) |
 | `--baseline-deg <n>` | Degree of the local baseline fitted to the raw TESS flux around each eclipse (default 2; see below). `0`: fit the detrended flux instead, as before |
 | `--no-j-per-set` | One surface-brightness ratio for all TESS sectors instead of one per sector |
-| `--l3-per-set <bands>` | Third light per data set (TESS: per sector) with a Gaussian prior of width `L3_SET_PRIOR_SIGMA` (0.02) around the band value. Default: TESS for crowded targets (CROWDSAP < 0.9) or when the Gaia l3 prior is in use, else none |
-| `--no-gaia-l3-prior` | Do not derive the TESS l3 prior from the Gaia DR3 neighbours (`config.L3_PRIOR_FROM_GAIA`, see "Gaia-based third-light prior" below) |
+| `--l3-per-set <bands>` | Third light per data set (TESS: per sector) with a Gaussian prior of width `L3_SET_PRIOR_SIGMA` (0.02) around the band value. Default: TESS for crowded targets (CROWDSAP < 0.9) or when the Gaia l3 prior is in use, else none; only for bands in `--fit-l3` |
+| `--gaia-l3-prior` / `--no-gaia-l3-prior` | Use (or never use) the Gaia DR3 third light as the TESS l3 prior. Default: off (`config.L3_PRIOR_FROM_GAIA = False`), on for crowded targets (median CROWDSAP < 0.9). Computed as a diagnostic either way; see "Gaia-based third light" below |
+| `--require-gaia-l3` | Exit with code 2 if the Gaia l3 cannot be computed for every TESS sector, instead of falling back (batch runs) |
+| `--map-workers <n>` / `--map-workers-max <n>` / `--mcmc-procs <n>` | Jacobian worker processes (fixed, or a cap on the automatic choice) and the MCMC pool cap; see "Running at scale" |
 
 TESS is split into one data set per sector (`tess_s<N>`), each with its own
 jitter, and by default its own surface-brightness ratio `J_tess_s<N>` (spots
@@ -175,27 +177,50 @@ limb-darkening warning below occur together, an escalated WARNING says that
 l3 and limb darkening are trading off and the radii are not reliable without
 an external light ratio (`l3_ld_degeneracy_warning`).
 
-**Gaia-based third-light prior** (`ebfit/contamination.py`, on by default,
-`--no-gaia-l3-prior` to switch off). For each TESS light-curve file the Gaia
-DR3 sources within 2.5′ (one TAP cone query, cached in
-`data/gaia_neighbours_<id>_r2.5_cache.csv`) are moved with their proper
-motions to the sector's mid-time, placed with the APERTURE extension's WCS,
-given TESS magnitudes with the TIC-8 relation (Stassun et al. 2019, eq. 1-2),
-spread with a Gaussian PSF whose width reproduces SPOC's FLFRCSAP for the
-target (0.8-1.1 px for our targets), and summed over the optimal-aperture
-pixels. That gives the true contamination C_true and
-l3_implied = CROWDSAP / (1 − C_true) − 1 (inverse of the formula above).
-Each sector's l3 then gets a prior around l3_implied + `l3_TESS`, where
-`l3_TESS` is now a common offset (prior 0 ± the error shared by all
-sectors: T magnitudes, PSF shape; at least `L3_GAIA_SIGMA_FLOOR`) and the
-per-sector width is the independent rest (pointing, PSF variation; at least
-`L3_GAIA_SET_SIGMA_FLOOR`), from a Monte Carlo. l3 is per sector by default
-then (`L3_PER_SET_WITH_GAIA_PRIOR`). Offline, or without light-curve files,
-the CROWDSAP-based prior above is used. `summary.json` stores the
-per-sector values under `tess_l3_prior` (and `C_true_gaia`,
-`l3_implied_gaia` in `tess_crowding`). CM Dra: C_true 1.7-2.6% (the white
-dwarf companion ~1.5-2%, a background star 0.4%) against SPOC's 2.5-3.2%,
-so l3_implied = −0.001 to −0.011.
+**Gaia-based third light** (`ebfit/contamination.py`). For each TESS
+light-curve file the Gaia DR3 sources within 2.5′ (one TAP cone query,
+brightest first, with a `COUNT(*)` to catch a row-limit overflow, retried once
+and cached atomically in `data/gaia_neighbours_<id>_r2.5_cache.csv`) are moved
+with their proper motions to the sector's mid-time, placed with the APERTURE
+extension's WCS, given TESS magnitudes with the TIC-8 relation (Stassun et al.
+2019, eq. 1-2; the target uses the header `TESSMAG`, the value SPOC's CROWDSAP
+was computed with), spread with a Gaussian PSF whose width reproduces SPOC's
+FLFRCSAP for the target (0.8-1.1 px for our targets), and summed over the
+optimal-aperture pixels. That gives the true contamination C_true and
+l3_implied = CROWDSAP / (1 − C_true) − 1 (inverse of the formula above). Each
+file is processed on its own: one with a missing CROWDSAP or an unreadable
+header is reported and left out without affecting the other sectors.
+
+*As a diagnostic* it is always computed when the light-curve files are there
+(`L3_GAIA_DIAGNOSTIC`): `summary.json` `tess_l3_gaia` holds the per-sector
+C_true, l3_implied and errors, the fitted l3 of each sector (`l3_map`), its
+pull (l3_map − l3_implied) / σ, and a `tension` summary (the common offset
+fit − Gaia with its significance, the chi² of the sector scatter about it,
+the largest pull), and step 4 prints the same as one line. `prior_used` and
+`prior_reason` record whether it also served as the prior.
+
+*As the prior* it is off by default (`L3_PRIOR_FROM_GAIA = False`;
+`--gaia-l3-prior` to switch it on), except for crowded targets (median
+CROWDSAP < `CROWDSAP_WARN`, `L3_GAIA_PRIOR_IF_CROWDED`), where it carries
+real information. With the prior and `--fit-l3 TESS`, `l3_TESS` is **one
+common offset d** (prior 0 ± σ_common: the error shared by all sectors, T
+magnitudes and PSF shape, at least `L3_GAIA_SIGMA_FLOOR` = 0.005). Each sector
+responds to it with its own sensitivity w_s: the Monte Carlo's draws with
+only the shared perturbations define a single common factor, and w_s is the
+sector's loading on it relative to the median (a sector where the neighbours
+contribute more moves more). Sector s then has l3 = l3_implied + w_s d, or,
+with per-sector l3 (the default then, `L3_PER_SET_WITH_GAIA_PRIOR`), a
+parameter `l3_tess_s<N>` with prior l3_implied + w_s d ± σ_indep (pointing,
+field-dependent PSF; at least `L3_GAIA_SET_SIGMA_FLOOR` = 0.01). σ_common is
+never folded into the per-sector widths, so 25 sectors cannot average it
+down. With the prior and `--fit-l3` without TESS, l3 is fixed at each
+sector's l3_implied. **Then `tess_crowding.l3_map["l3_TESS"]` in
+`summary.json` is that offset, not a third light** (`l3_TESS_is_offset`,
+`l3_map_note`); `tess_crowding.per_sector[*].l3_map` is always the l3 the
+sector's model used. Offline, or without light-curve files, the
+CROWDSAP-based prior above is used, unless `--require-gaia-l3`. CM Dra:
+C_true 1.7-2.6% (the white dwarf companion ~1.5-2%, a background star 0.4%)
+against SPOC's 2.5-3.2%, so l3_implied = −0.001 to −0.011.
 
 **Systematics block.** After the main MAP, step 4 refits (MAP, from the main
 solution) (i) with the TESS l3 fixed at 0 and (ii) with the limb darkening
@@ -285,33 +310,48 @@ With `--map-only` the chain file holds only the best-fit vector, and there is no
 
 ## Running at scale
 
-Every fit used to run on one core. Two things now use the rest of the machine.
+Every fit used to run on one core. Two things now use the rest of the machine,
+and by default at most 85% of it (`fit.cpu_budget()` = floor(0.85 × logical
+cores), 30 of 36), so the PC stays usable.
 
 **Parallel MAP.** The best fit is dominated by the finite-difference Jacobian (two full model evaluations per
 geometry parameter, serially). `04_fit_system.py --map-workers N` spreads those evaluations over N processes
-(spawn pool on Windows, the fitter is pickled once per worker). The result is bit-identical to the serial fit
-(tested). The default is automatic: serial for small fits, `min(16, cores - 1)` once (data points x free
-parameters) exceeds `fit.MAP_PARALLEL_MIN_WORK` (about 15 TESS sectors); `--map-workers 1` forces serial.
-`--mcmc-procs N` caps the MCMC pool.
+(spawn pool on Windows, the fitter is pickled once to a temp file). The result is bit-identical to the serial fit
+(tested). The default is automatic: serial for small fits, `min(16, cpu_budget())` (or `--map-workers-max`)
+once (data points x free parameters) exceeds `fit.MAP_PARALLEL_MIN_WORK` (about 15 TESS sectors);
+`--map-workers 1` forces serial. `--mcmc-procs N` caps the MCMC pool (default `cpu_budget()`). Workers
+ignore Ctrl-C (the parent terminates the pool), a dead worker raises an error instead of hanging, and
+leftover `ebfit_*.pkl` temp files older than a day are swept. On Windows the workers run under the base
+interpreter's `pythonw.exe` (no console windows); exceptions in a worker, also during its start-up, are
+re-raised in the parent with the worker's traceback (`fit.WORKERS_PYTHONW = False` to switch off).
 
 **Batch runner.** `scripts/07_batch.py` runs steps 4 (and, with `--jackknife`, 6) for many targets at once:
 
-    python scripts/07_batch.py --all --jackknife
-    python scripts/07_batch.py --id-file ids.txt --jobs 4 --cores 32 -- --map-only
+    python scripts/07_batch.py --all --jackknife --jk-args "--groups 5"
+    python scripts/07_batch.py --id-file ids.txt --jobs 4 --fit-args "--map-only --require-gaia-l3"
 
 Targets come from `--ids`, `--id-file` (one per line) or `--all` (`data/targets.csv`). Each runs as its own
-subprocess with its log in `results/logs/<id>_<step>.log`; arguments after `--` go to the child scripts.
-A step is skipped when its output (`summary.json`, `jackknife.json`) is newer than the code, unless `--force`
-(so an interrupted batch resumes by rerunning the same command). Every run is appended to
-`results/batch_status.csv` (id, step, start, end, exit code, wall time); failures do not stop the batch, a
-summary table is printed at the end, and Ctrl-C terminates the children and their worker processes.
+subprocess (no console window, its own process group) with its log appended to `results/logs/<id>_<step>.log`
+under a timestamped header. `--fit-args "..."` (and anything after a bare `--`) go to 04 and to 06, which
+rebuilds the same fit; `--jk-args "..."` go to 06 only (`--groups` in the fit arguments is an error).
+After a step exits 0 a stamp `results/<id>/.done_<step>.json` records the step, its arguments and the code
+version (git HEAD, dirty flag, newest mtime of `ebfit/`, `scripts/`, `config.py`); a step is skipped only when
+its output exists and the stamp matches the arguments and is newer than the code (a jackknife also newer than
+the fit), unless `--force`, so an interrupted batch resumes by rerunning the same command. `--timeout S` kills
+a step after S seconds (status `timeout`). `results/batch_status.csv` gets one row per target and run (ok,
+skipped, failed, timeout, cancelled); a lock file `results/.batch.lock` keeps two runners apart. Failures do
+not stop the batch; Ctrl-C stops new work at once, kills the children with their worker processes
+(`taskkill /T /F`) and marks them `cancelled`. On Windows the system does not sleep while a batch runs (the
+display may; `--allow-sleep` to opt out). `--dry-run` prints the plan.
 On a terminal it shows a live bar (done / running / failed, ETA from the recent per-target times) and one line
 per running target (MAP round, systematics, MCMC step, jackknife group); `--no-progress` gives plain log lines.
 Children print `[progress]` lines (MAP rounds, every 2% of the MCMC when not on a terminal), so logs stay small.
 
-**Choosing jobs and workers.** The budget is `jobs x workers x threads <= cores` (`--cores`, default all
-logical cores; `--threads` BLAS threads per process, default 1, enforced through `OMP/MKL/OPENBLAS_NUM_THREADS`).
-`--jobs` defaults to as many targets as fit; each job then gets `cores // jobs` Jacobian workers and MCMC
+**Choosing jobs and workers.** The budget is `jobs x workers x threads <= cores` (`--cores`, default
+floor(0.85 × logical cores); `--threads` BLAS threads per process, default 1, enforced through
+`OMP/MKL/OPENBLAS_NUM_THREADS`). `--jobs` defaults to as many targets as fit the cores, lowered until
+jobs × (0.5 GB + 0.3 GB × MAP workers) fits in 85% of the RAM; each job then gets `cores // jobs` as the
+cap on its automatic Jacobian workers (`--map-workers-max`; small fits stay serial) and on its MCMC
 processes. Rules of thumb: many targets (more than cores / 4): let jobs fill the machine, one worker each,
 since that has no pool overhead. Few big targets (e.g. 25 sectors): `--jobs 1 .. 3` so that each gets 8-16
 workers. The MAP stops scaling at about 8-16 processes (the serial parts, such as the jitter updates and the

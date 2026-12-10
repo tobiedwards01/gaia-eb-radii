@@ -22,12 +22,16 @@ Optional, per band (BandSettings):
                                fixed or l3_<band>): crowding corrections differ
                                between sectors
     With BandSettings.l3_from_gaia, sets with a Gaia-based third light
-    (PhotSet.l3_gaia, l3_gaia_sigma: ebfit.contamination) use it: l3_<band>
-    is then a common OFFSET from those values (prior: centre l3, width
-    l3_sigma = the part of the error shared by all sectors); a per-set
-    l3_<set> has a Gaussian prior of width l3_gaia_sigma (the independent
-    part) around l3_gaia + offset; without per-set l3, set s has l3 =
-    l3_gaia(s) + offset (or + the fixed l3).
+    (PhotSet.l3_gaia, l3_gaia_sigma, l3_gaia_weight: ebfit.contamination)
+    use it, and l3_<band> (or the fixed l3) is ONE common OFFSET d acting on
+    set s with the set's sensitivity w_s = l3_gaia_weight (prior on d:
+    centre l3, width l3_sigma = the error shared by all sectors, for a
+    sector of median sensitivity). Without per-set l3, set s has
+    l3 = l3_gaia(s) + w_s d. A per-set l3_<set> has a Gaussian prior of
+    width l3_gaia_sigma (the independent part only: the common part is
+    carried by d, never folded into the per-set widths) around
+    l3_gaia(s) + w_s d. Sets without a Gaia value behave as without
+    l3_from_gaia.
     limb darkening (fit_ld), law ld_law = "quad" or "power2":
       shared by both stars:    q1_<band>, q2_<band> (quad, Kipping 2013) or
                                h1_<band>, h2_<band> (power-2, Maxted 2018)
@@ -155,6 +159,7 @@ class PhotSet:
     crowdsap: float = float("nan")   # SPOC CROWDSAP of this set (NaN: unknown); sets the per-set l3 bounds/prior
     l3_gaia: float = float("nan")    # third light implied by Gaia DR3 neighbours (NaN: none), and
     l3_gaia_sigma: float = float("nan")   # its per-set (independent) error: used with l3_from_gaia
+    l3_gaia_weight: float = 1.0      # sensitivity of this set's l3 to the band's common offset
 
     @property
     def windowed(self):
@@ -357,10 +362,11 @@ class EBFitter:
         return p[f"J_{s.name}"] if s.band in self._jset else p[f"J_{s.band}"]
 
     def gaia_l3(self, s):
-        """(l3_gaia, l3_gaia_sigma) of set s if its band uses the Gaia-based
-        third light (l3_from_gaia) and s has one, else None."""
+        """(l3_gaia, l3_gaia_sigma, l3_gaia_weight) of set s if its band uses
+        the Gaia-based third light (l3_from_gaia) and s has one, else None."""
         if self.bands[s.band].l3_from_gaia and np.isfinite(s.l3_gaia):
-            return float(s.l3_gaia), float(s.l3_gaia_sigma)
+            w = float(s.l3_gaia_weight) if np.isfinite(s.l3_gaia_weight) else 1.0
+            return float(s.l3_gaia), float(s.l3_gaia_sigma), w
         return None
 
     def third_light(self, p, s):
@@ -369,21 +375,21 @@ class EBFitter:
             return p[f"l3_{s.name}"]
         base = p[f"l3_{s.band}"] if b.fit_l3 else b.l3
         g = self.gaia_l3(s)
-        return base + g[0] if g is not None else base
+        return g[0] + g[2] * base if g is not None else base
 
     def l3_set_prior(self, p, s):
         """(centre, width) of the Gaussian prior on a per-set l3_<set>: around
         the band value (l3_<band> if fitted, else the fixed l3) with width
-        l3_set_sigma_for(CROWDSAP); with a Gaia-based l3, around l3_gaia + the
-        band value (a common offset) with width l3_gaia_sigma, widened by the
-        common part (l3_sigma) in quadrature when the band offset is fixed."""
+        l3_set_sigma_for(CROWDSAP); with a Gaia-based l3, around l3_gaia +
+        w x the band value (the common offset, w = l3_gaia_weight) with width
+        l3_gaia_sigma: the independent part only, also when the offset is
+        fixed (the common error is never folded into the per-set widths)."""
         b = self.bands[s.band]
         centre = p.get(f"l3_{s.band}", b.l3) if b.fit_l3 else b.l3
         g = self.gaia_l3(s)
         if g is None:
             return centre, b.l3_set_sigma_for(s.crowdsap)
-        sig = g[1] if b.fit_l3 else float(np.hypot(g[1], b.l3_sigma))
-        return centre + g[0], sig
+        return g[0] + g[2] * centre, g[1]
 
     def _losses(self, p, band, t=None, texp=0.0, nsub=1):
         """(loss1, loss2) for all points of the band (cached on the geometry
@@ -788,8 +794,8 @@ class EBFitter:
         parameters owned by different data sets (J_<set>, l3_<set>, norm_<set>)
         touch disjoint rows, so all of one kind are stepped together; with the
         eclipse losses cached on the geometry those evaluations are cheap.
-        pool: optional worker pool (see _jacobian_pool) over which the independent
-        column evaluations of the Jacobian are spread; the result is identical."""
+        pool: optional _JacobianPool over which the independent column
+        evaluations of the Jacobian are spread; the result is identical."""
         theta = np.array(theta, float)
         lo, hi = self.param_bounds()
         lo, hi = lo[free], hi[free]
@@ -842,7 +848,7 @@ class EBFitter:
                 plan.append((key, cols, h, len(tasks), False))
                 tasks.append(full(xs))
             if pool is not None and len(tasks) > 1:
-                out = pool.map(_residual_active, tasks, chunksize=1)
+                out = pool.map(tasks)
             else:
                 out = [self.residual_vector(t) for t in tasks]
             Jm = np.zeros((f0.size, x.size))
@@ -897,7 +903,8 @@ class EBFitter:
     # A class attribute so that the driver scripts can set it once for every fitter
     # they build (the jackknife's sub-fitters included).
     map_workers = None
-    mcmc_processes = None      # cap on the MCMC pool size (default: cores - 1), as above
+    map_workers_max = None     # cap on the automatic choice (None: MAP_WORKERS_MAX)
+    mcmc_processes = None      # cap on the MCMC pool size (default: cpu_budget()), as above
 
 
     def optimise(self, theta0, max_rounds=8, tol=0.05, verbose=True, method="lsq", workers=None):
@@ -945,7 +952,7 @@ class EBFitter:
         t_start = time.time()
         with _JacobianPool(self, workers) as pool:
             for i in range(max_rounds):
-                theta = self._lsq_pass(theta, free, verbose, pool=pool.pool)
+                theta = self._lsq_pass(theta, free, verbose, pool=pool if pool.pool is not None else None)
                 theta = self._update_noise(theta)
                 now = -nlp(theta)
                 if verbose:   # one compact line per pass (the batch runner reads "[progress]")
@@ -961,11 +968,15 @@ class EBFitter:
     def auto_map_workers(self, n_free):
         """Default number of Jacobian processes: 1 for small problems, where the
         pool start-up (about a second per worker, in parallel) and the pickling
-        cost more than they save, else min(MAP_WORKERS_MAX, cores - 1)."""
+        cost more than they save, else min(cap, cpu_budget()) with cap =
+        map_workers_max (e.g. from the batch runner) or MAP_WORKERS_MAX, and
+        cpu_budget() = floor(CPU_BUDGET_FRACTION x logical cores), so the
+        machine stays usable."""
         npts = sum(len(s.t) for s in self.phot)
         if npts * n_free < MAP_PARALLEL_MIN_WORK:
             return 1
-        return max(1, min(MAP_WORKERS_MAX, (os.cpu_count() or 1) - 1, n_free))
+        cap = self.map_workers_max or MAP_WORKERS_MAX
+        return max(1, min(cap, MAP_WORKERS_MAX, cpu_budget(), n_free))
 
     def default_scales(self):
         """Initial walker scatter for each parameter."""
@@ -987,17 +998,20 @@ class EBFitter:
         import multiprocessing as mp
         global _ACTIVE
         _ACTIVE = self
-        # emcee evaluates half the walkers at a time, so more workers don't help
-        nproc = min(max(1, (os.cpu_count() or 1) - 1), nwalkers // 2,
+        # emcee evaluates half the walkers at a time, so more workers don't help; by
+        # default at most cpu_budget() (85% of the logical cores) so the machine stays usable
+        nproc = min(cpu_budget(), nwalkers // 2,
                     processes or self.mcmc_processes or 10**6)
         if nproc > 1:
             methods = mp.get_all_start_methods()
             if "fork" in methods:
-                ctx, init = mp.get_context("fork"), {}
+                ctx, init = mp.get_context("fork"), dict(initializer=_ignore_sigint)
             else:   # Windows/macOS spawn: ship the fitter to each worker once
                 ctx, init = mp.get_context("spawn"), dict(initializer=_set_active,
                                                           initargs=(self,))
-            with ctx.Pool(nproc, **init) as pool:
+            with _windowless_spawn(ctx):
+                pool = ctx.Pool(nproc, **init)
+            with pool:
                 sampler = emcee.EnsembleSampler(nwalkers, ndim, _log_prob_active, pool=pool)
                 self._run_mcmc(sampler, p0, nsteps, progress)
         else:
@@ -1020,82 +1034,218 @@ class EBFitter:
 
 
 _ACTIVE = None
+_INIT_ERROR = None      # traceback of a failed worker initialisation (raised by the tasks)
 
 # automatic Jacobian parallelism: use workers only above this many (data points x free
 # parameters); at most this many processes
 MAP_PARALLEL_MIN_WORK = 1_000_000
 MAP_WORKERS_MAX = 16
+# Automatic worker counts (MAP Jacobian, MCMC, and 07_batch.py's default --cores) use at
+# most this fraction of the logical cores (floor), so total CPU stays below ~85%
+CPU_BUDGET_FRACTION = 0.85
+
+
+def cpu_budget(cores=None):
+    """floor(CPU_BUDGET_FRACTION x logical cores), at least 1 (30 of 36)."""
+    n = cores if cores is not None else (os.cpu_count() or 1)
+    return max(1, int(CPU_BUDGET_FRACTION * n))
+# Windows: start spawn workers with the base interpreter's pythonw.exe (no console, so
+# no window pops up when the parent has none, e.g. under a batch runner or an IDE).
+# Exceptions in tasks come back to the parent (with the worker's traceback), and a
+# failed initialisation is re-raised by the first task (_INIT_ERROR), so nothing is
+# lost by the missing stderr; print() in a worker goes nowhere.
+WORKERS_PYTHONW = True
+STALE_TEMP_S = 86400.0  # ebfit_*.pkl files older than this in the temp dir are leftovers
+POOL_POLL_S = 0.5       # how often a waiting parent checks Ctrl-C and dead workers
+
+
+def _ignore_sigint():
+    """Workers ignore Ctrl-C: the parent handles it and terminates the pool."""
+    import signal
+    try:
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+    except (ValueError, OSError):
+        pass
 
 
 def _set_active(fitter):
-    """Pool initializer for spawn-based workers (Windows)."""
+    """Pool initializer for spawn-based MCMC workers (Windows)."""
     global _ACTIVE
+    _ignore_sigint()
     _ACTIVE = fitter
 
 
 def _load_active(path):
-    """Pool initializer: load the fitter from a pickle file."""
+    """Pool initializer: load the fitter from a pickle file. An error is kept
+    (_INIT_ERROR) and raised by the tasks, so that it reaches the parent."""
     import pickle
-    global _ACTIVE
-    with open(path, "rb") as fh:
-        _ACTIVE = pickle.load(fh)
+    global _ACTIVE, _INIT_ERROR
+    _ignore_sigint()
+    try:
+        with open(path, "rb") as fh:
+            _ACTIVE = pickle.load(fh)
+    except BaseException:
+        import traceback
+        _INIT_ERROR = traceback.format_exc()
 
 
 def _residual_active(theta):
     """Pool task of the parallel Jacobian: one residual evaluation."""
+    if _INIT_ERROR is not None:
+        raise RuntimeError("Jacobian worker failed to start:\n" + _INIT_ERROR)
     return _ACTIVE.residual_vector(theta)
+
+
+def _pythonw():
+    """Path of the base interpreter's pythonw.exe (Windows), or None."""
+    if os.name != "nt":
+        return None
+    from pathlib import Path
+    base = getattr(sys, "_base_executable", None) or sys.executable
+    exe = Path(base).with_name("pythonw.exe")
+    return str(exe) if exe.exists() else None
+
+
+class _windowless_spawn:
+    """While spawn workers are started (Windows, WORKERS_PYTHONW): use the base
+    pythonw.exe, and in a venv set __PYVENV_LAUNCHER__ like multiprocessing
+    does for python.exe, so the worker runs in the venv (the base interpreter
+    directly, not the venv's redirector, so terminate() reaches the real
+    process). Restored afterwards. A no-op for fork contexts and elsewhere."""
+
+    def __init__(self, ctx):
+        self.ctx, self.saved = ctx, None
+
+    def __enter__(self):
+        exe = _pythonw() if WORKERS_PYTHONW else None
+        if exe is None or self.ctx.get_start_method() != "spawn":
+            return self
+        from multiprocessing import spawn
+        self.saved = (spawn.get_executable(), os.environ.get("__PYVENV_LAUNCHER__"))
+        self.ctx.set_executable(exe)
+        base = getattr(sys, "_base_executable", sys.executable)
+        if os.path.normcase(os.path.abspath(base)) != os.path.normcase(os.path.abspath(sys.executable)):
+            os.environ["__PYVENV_LAUNCHER__"] = sys.executable
+        return self
+
+    def __exit__(self, *exc):
+        if self.saved is not None:
+            exe, launcher = self.saved
+            self.ctx.set_executable(exe)
+            if launcher is None:
+                os.environ.pop("__PYVENV_LAUNCHER__", None)
+            else:
+                os.environ["__PYVENV_LAUNCHER__"] = launcher
+        return False
+
+
+def sweep_stale_temp(prefix="ebfit_", suffix=".pkl", age_s=STALE_TEMP_S, tmpdir=None):
+    """Remove prefix*suffix files older than age_s from the temp directory
+    (left behind by killed runs); returns how many were removed."""
+    import tempfile
+    from pathlib import Path
+    now, n = time.time(), 0
+    for f in Path(tmpdir or tempfile.gettempdir()).glob(f"{prefix}*{suffix}"):
+        try:
+            if now - f.stat().st_mtime > age_s:
+                f.unlink()
+                n += 1
+        except OSError:
+            pass
+    return n
 
 
 class _JacobianPool:
     """Context manager owning the (optional) worker pool of the finite-difference
     Jacobian. The fitter is shipped to each worker once (initializer, like the
-    MCMC pool); tasks are parameter vectors. `.pool` is None when serial."""
+    MCMC pool); tasks are parameter vectors. `.pool` is None when serial.
+    map() waits in POOL_POLL_S steps, so Ctrl-C is handled promptly (the
+    workers ignore it), and raises if a worker process dies (the pool would
+    otherwise wait for its task forever)."""
 
     def __init__(self, fitter, workers):
         self.fitter, self.workers, self.pool, self._saved = fitter, int(workers or 1), None, None
         self._tmp = None
+        self._pids = set()
+        self._active_set = False
 
     def __enter__(self):
-        global _ACTIVE
-        if self.workers > 1:
-            import multiprocessing as mp
-            self._saved, _ACTIVE = _ACTIVE, self.fitter     # inherited by forked workers
-            if "fork" in mp.get_all_start_methods():
-                ctx, init = mp.get_context("fork"), {}
-            else:
-                # spawn: the parent blocks while each child imports and reads its start-up
-                # data, so shipping the fitter in initargs serialises the start-up of the
-                # workers. Pass a temp file instead: the workers load it concurrently.
-                import pickle
-                import tempfile
-                fd, self._tmp = tempfile.mkstemp(suffix=".pkl", prefix="ebfit_")
-                with os.fdopen(fd, "wb") as fh:
-                    pickle.dump(self.fitter, fh, protocol=pickle.HIGHEST_PROTOCOL)
-                ctx, init = mp.get_context("spawn"), dict(initializer=_load_active,
-                                                          initargs=(self._tmp,))
-            main = sys.modules.get("__main__")
-            hidden = {a: getattr(main, a) for a in ("__file__", "__spec__") if hasattr(main, a)}
-            if init:        # spawned workers only need ebfit, not a re-import of the driver script
-                for a in hidden:
-                    setattr(main, a, None) if a == "__spec__" else delattr(main, a)
-            try:
-                self.pool = ctx.Pool(self.workers, **init)
-            finally:
-                for a, v in hidden.items():
-                    setattr(main, a, v)
+        try:
+            self._start()
+        except BaseException:
+            self.__exit__(None, None, None)
+            raise
         return self
+
+    def _start(self):
+        global _ACTIVE
+        if self.workers <= 1:
+            return
+        import multiprocessing as mp
+        self._saved, _ACTIVE = _ACTIVE, self.fitter     # inherited by forked workers
+        self._active_set = True
+        if "fork" in mp.get_all_start_methods():
+            ctx, init = mp.get_context("fork"), dict(initializer=_ignore_sigint)
+        else:
+            # spawn: the parent blocks while each child imports and reads its start-up
+            # data, so shipping the fitter in initargs serialises the start-up of the
+            # workers. Pass a temp file instead: the workers load it concurrently.
+            import pickle
+            import tempfile
+            sweep_stale_temp()
+            fd, self._tmp = tempfile.mkstemp(suffix=".pkl", prefix="ebfit_")
+            with os.fdopen(fd, "wb") as fh:
+                pickle.dump(self.fitter, fh, protocol=pickle.HIGHEST_PROTOCOL)
+            ctx, init = mp.get_context("spawn"), dict(initializer=_load_active,
+                                                      initargs=(self._tmp,))
+        main = sys.modules.get("__main__")
+        hidden = {a: getattr(main, a) for a in ("__file__", "__spec__") if hasattr(main, a)}
+        if ctx.get_start_method() == "spawn":   # workers need ebfit, not a re-import of the script
+            for a in hidden:
+                setattr(main, a, None) if a == "__spec__" else delattr(main, a)
+        try:
+            with _windowless_spawn(ctx):
+                self.pool = ctx.Pool(self.workers, **init)
+        finally:
+            for a, v in hidden.items():
+                setattr(main, a, v)
+        self._pids = {p.pid for p in self.pool._pool}
+
+    def _check_alive(self):
+        procs = list(self.pool._pool)
+        dead = [p for p in procs if p.exitcode is not None]
+        if dead or {p.pid for p in procs} != self._pids:
+            code = dead[0].exitcode if dead else "?"
+            raise RuntimeError(f"a Jacobian worker process died (exit code {code}; the pool "
+                               "is broken)")
+
+    def map(self, tasks):
+        """[residual_vector(t) for t in tasks], spread over the workers."""
+        if self.pool is None:
+            return [self.fitter.residual_vector(t) for t in tasks]
+        import multiprocessing as mp
+        res = self.pool.map_async(_residual_active, tasks, chunksize=1)
+        while True:
+            try:
+                return res.get(timeout=POOL_POLL_S)
+            except mp.TimeoutError:
+                self._check_alive()
 
     def __exit__(self, *exc):
         global _ACTIVE
         if self.pool is not None:
             self.pool.terminate()
             self.pool.join()
+            self.pool = None
+        if self._active_set:
             _ACTIVE = self._saved
+            self._active_set = False
         if self._tmp:
             try:
                 os.remove(self._tmp)
             except OSError:
                 pass
+            self._tmp = None
         return False
 
 

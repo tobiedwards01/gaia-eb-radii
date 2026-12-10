@@ -1,4 +1,7 @@
+import os
+
 import numpy as np
+import pytest
 import pandas as pd
 
 import config
@@ -30,3 +33,81 @@ def test_parallel_jacobian_matches_serial_optimise():
     a = fitter.optimise(theta0, max_rounds=2, verbose=False, workers=1)
     b = fitter.optimise(theta0, max_rounds=2, verbose=False, workers=2)
     np.testing.assert_allclose(b, a, rtol=1e-12, atol=0)
+
+
+class _DyingFitter:
+    """residual_vector kills its worker process (a crash the pool can't report)."""
+
+    def residual_vector(self, theta):
+        os._exit(3)
+
+
+def test_jacobian_pool_raises_when_a_worker_dies():
+    """A1: map() polls and raises instead of waiting forever for a dead worker."""
+    import time
+    from ebfit import fit
+    with fit._JacobianPool(_DyingFitter(), 2) as jp:
+        t0 = time.time()
+        with pytest.raises(RuntimeError, match="worker process died"):
+            jp.map([np.zeros(1), np.zeros(1)])
+        assert time.time() - t0 < 30
+
+
+def test_worker_initialiser_ignores_sigint_and_reports_errors(tmp_path):
+    """A1: workers ignore Ctrl-C; a failed start-up is raised by the tasks (so it
+    reaches the parent, also from a console-less pythonw worker, A7)."""
+    import signal
+    from ebfit import fit
+    old = signal.getsignal(signal.SIGINT)
+    try:
+        fit._load_active(str(tmp_path / "missing.pkl"))
+        assert signal.getsignal(signal.SIGINT) is signal.SIG_IGN
+        with pytest.raises(RuntimeError, match="failed to start"):
+            fit._residual_active(np.zeros(1))
+    finally:
+        signal.signal(signal.SIGINT, old)
+        fit._INIT_ERROR = None
+
+
+def test_pool_start_failure_cleans_up_and_stale_temp_sweep(tmp_path, monkeypatch):
+    """A6: an error while starting the pool removes the temp pickle and restores
+    _ACTIVE; stale ebfit_*.pkl files (older than a day) are swept."""
+    import multiprocessing as mp
+    import tempfile
+    import time
+    from ebfit import fit
+    old = tmp_path / "ebfit_old.pkl"
+    new = tmp_path / "ebfit_new.pkl"
+    old.write_bytes(b"x")
+    new.write_bytes(b"x")
+    os.utime(old, (time.time() - 2 * 86400,) * 2)
+    assert fit.sweep_stale_temp(tmpdir=tmp_path) == 1 and not old.exists() and new.exists()
+
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    if "fork" in mp.get_all_start_methods():
+        pytest.skip("temp pickle only used with spawn")
+
+    def boom(*a, **k):
+        raise OSError("cannot start workers")
+    monkeypatch.setattr(mp.context.SpawnContext, "Pool", boom)
+    before = fit._ACTIVE
+    jp = fit._JacobianPool(object(), 2)
+    with pytest.raises(OSError):
+        with jp:
+            pass
+    assert jp._tmp is None and fit._ACTIVE is before
+    assert not [f for f in tmp_path.glob("ebfit_*.pkl") if f != new]
+
+
+def test_windowless_spawn_restores_state():
+    """A7: pythonw.exe of the base interpreter for spawn workers on Windows, and
+    the executable / __PYVENV_LAUNCHER__ put back afterwards."""
+    import multiprocessing as mp
+    from multiprocessing import spawn
+    from ebfit import fit
+    ctx = mp.get_context("spawn")
+    exe0, env0 = spawn.get_executable(), os.environ.get("__PYVENV_LAUNCHER__")
+    with fit._windowless_spawn(ctx):
+        if os.name == "nt" and fit._pythonw():
+            assert spawn.get_executable().lower().endswith("pythonw.exe")
+    assert spawn.get_executable() == exe0 and os.environ.get("__PYVENV_LAUNCHER__") == env0
