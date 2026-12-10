@@ -103,6 +103,8 @@ Flags beyond the basics (`--no-tess`, `--bands`, `--nsteps`, `--burn`):
 | `--gaia-l3-prior` / `--no-gaia-l3-prior` | Use (or never use) the Gaia DR3 third light as the TESS l3 prior. Default: off (`config.L3_PRIOR_FROM_GAIA = False`), on for crowded targets (median CROWDSAP < 0.9). Computed as a diagnostic either way; see "Gaia-based third light" below |
 | `--require-gaia-l3` | Exit with code 2 if the Gaia l3 cannot be computed for every TESS sector, instead of falling back (batch runs) |
 | `--map-workers <n>` / `--map-workers-max <n>` / `--mcmc-procs <n>` | Jacobian worker processes (fixed, or a cap on the automatic choice) and the MCMC pool cap; see "Running at scale" |
+| `--light-ratio-prior` / `--no-light-ratio-prior` | Use (or never use) a Gaussian prior on the TESS light ratio J k² predicted from the masses. Default: on for near twins (min(q, 1/q) > `LIGHT_RATIO_Q_MIN` = 0.9) with partial eclipses and masses inside the relation's range; the predicted-vs-fitted diagnostic is always in `summary.json` (`light_ratio`). See "Near twins and red noise" below |
+| `--red-noise` / `--no-red-noise` | Inflate each TESS sector's errors by its red-noise factor β and refit (default off, `config.RED_NOISE`); β per sector in `summary.json` (`red_noise`) |
 
 TESS is split into one data set per sector (`tess_s<N>`), each with its own
 jitter, and by default its own surface-brightness ratio `J_tess_s<N>` (spots
@@ -221,6 +223,28 @@ sector's model used. Offline, or without light-curve files, the
 CROWDSAP-based prior above is used, unless `--require-gaia-l3`. CM Dra:
 C_true 1.7-2.6% (the white dwarf companion ~1.5-2%, a background star 0.4%)
 against SPOC's 2.5-3.2%, so l3_implied = −0.001 to −0.011.
+
+**Near twins and red noise** (`ebfit/lightratio.py`, `ebfit/rednoise.py`).
+Partial eclipses of two similar stars fix r1 + r2 and roughly J, but not k:
+k and J trade off along the light ratio L2/L1 = J k². The *light-ratio prior*
+predicts the TESS magnitude difference from the masses of the current K1, K2,
+P, e and i: Mann et al. (2019) mass–M_Ks (n = 5, their Table 6), the Mamajek
+dwarf sequence for V − Ks, and Muirhead et al. (2018) T(V, Ks); for near
+twins only the slope dM_T/dM matters. Its width (fixed at the MAP masses) adds
+Mann's 2% intrinsic scatter for each star independently (an upper bound), the
+difference from a second conversion route (TIC-8 T(G, BP − RP)), the
+relation's slope error and a 0.05 mag floor; the K1, K2 errors propagate
+through the fit. A mass–luminosity relation is used, not a mass–radius one:
+activity changes radius and Teff at nearly fixed luminosity, and a mass–radius
+prior would be circular here. Prior and diagnostic use the mean of
+−2.5 log₁₀(J_sector k²) over the TESS sectors. *Red noise:* for each TESS
+sector the MAP residuals in the eclipse windows are binned at 0.5–2× the
+ingress duration and compared with the white-noise expectation computed
+exactly through the per-window baseline fit (Pont et al. 2006; Winn et al.
+2008); β = max(1, median ratio). The sector's total per-point sigma (error and
+fitted jitter) is multiplied by β, its jitter frozen (so it cannot shrink to
+undo β), and the MAP refitted; β is recomputed once and the MAP refitted again
+(`RED_NOISE_ITERATIONS` = 2). 06 and 08 rebuild the fit with the same options.
 
 **Systematics block.** After the main MAP, step 4 refits (MAP, from the main
 solution) (i) with the TESS l3 fixed at 0 and (ii) with the limb darkening

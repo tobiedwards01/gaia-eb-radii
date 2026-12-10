@@ -9,7 +9,9 @@ import os
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-DATA = ROOT / "data"
+# data/ (inputs); the environment variable EBFIT_DATA points it elsewhere (e.g. a git
+# worktree reading the main checkout's downloads)
+DATA = Path(os.environ["EBFIT_DATA"]) if os.environ.get("EBFIT_DATA") else ROOT / "data"
 EPOCHS = DATA / "epochs"
 # results/<source_id>/; the environment variable EBFIT_RESULTS redirects it (tests, scratch runs)
 RESULTS = Path(os.environ["EBFIT_RESULTS"]) if os.environ.get("EBFIT_RESULTS") else ROOT / "results"
@@ -206,6 +208,27 @@ THIRD_LIGHT_PRIOR_SIGMA = 0.05
 # that offset, not a third light), and --fit-l3 with no bands fixes l3 at
 # l3_implied per sector (not 0).
 FIT_L3_BANDS = ("TESS",)
+# TESS light-ratio prior for near twins (ebfit/lightratio.py; driver --light-ratio-prior /
+# --no-light-ratio-prior). Partial eclipses of similar stars leave k and J degenerate;
+# L2/L1 = J k^2 predicted from the masses (Mann et al. 2019 mass-M_Ks, Mamajek colours,
+# Muirhead et al. 2018 T(V, Ks)) breaks that. Automatic (LIGHT_RATIO_PRIOR_AUTO) only for
+# near twins, min(q, 1/q) > LIGHT_RATIO_Q_MIN, with a partial eclipse and both masses in
+# the relation's range: there Dm_T is small and differential, so zero points cancel.
+# The predicted-vs-fitted diagnostic is written to summary.json ('light_ratio') always.
+# Width: Mann's sigma_e (in mass, per star) through the local slope, the two stars
+# correlated by LIGHT_RATIO_SCATTER_RHO (0: independent, the conservative upper bound),
+# plus the two conversion routes' difference and the relation's slope error, at least
+# LIGHT_RATIO_SIGMA_FLOOR [mag]. K1, K2 errors propagate through the fit itself.
+LIGHT_RATIO_PRIOR_AUTO = True
+LIGHT_RATIO_Q_MIN = 0.9
+LIGHT_RATIO_SIGMA_E = 0.020
+LIGHT_RATIO_SCATTER_RHO = 0.0
+LIGHT_RATIO_SIGMA_FLOOR = 0.05
+# Red-noise inflation of the TESS errors per sector (ebfit/rednoise.py; --red-noise /
+# --no-red-noise): time-averaging beta from the MAP residuals, errors x beta with the
+# white jitter frozen, MAP refitted; RED_NOISE_ITERATIONS rounds. Off by default.
+RED_NOISE = False
+RED_NOISE_ITERATIONS = 2
 # Model outlying epoch RVs (free fraction f_out_rv, see ebfit/fit.py) instead
 # of letting a few wild Gaia RVs inflate the RV jitter and so K1, K2 errors.
 RV_OUTLIERS = True

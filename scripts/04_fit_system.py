@@ -10,6 +10,7 @@ ones from the scatter between groups of TESS sectors.
 """
 
 import argparse
+import dataclasses
 import sys
 from pathlib import Path
 
@@ -18,7 +19,7 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import config  # noqa: E402
-from ebfit import fit, ld, pipeline, tess_io  # noqa: E402
+from ebfit import fit, ld, lightratio, pipeline, rednoise, tess_io  # noqa: E402
 
 DETREND_INFLATE = 2.5   # TESS out-of-eclipse = beyond 2.5 x (r1 + r2) of conjunction
 TRIM_INFLATE = 2.0      # keep all points within 2 x (r1 + r2) of conjunction; this is
@@ -112,6 +113,21 @@ def make_parser():
     ap.add_argument("--require-gaia-l3", action="store_true",
                     help="fail (exit 2) if the Gaia l3 cannot be computed for every TESS sector, "
                          "instead of falling back (for batch runs)")
+    g4 = ap.add_mutually_exclusive_group()
+    g4.add_argument("--light-ratio-prior", action="store_true",
+                    help="Gaussian prior on the TESS light ratio J k^2 predicted from the masses "
+                         "(Mann et al. 2019 mass-M_Ks relation, ebfit/lightratio.py). Default: on "
+                         "for near twins (min(q, 1/q) > config.LIGHT_RATIO_Q_MIN) with partial "
+                         "eclipses and masses in the relation's range (config.LIGHT_RATIO_PRIOR_AUTO). "
+                         "The predicted-vs-fitted diagnostic is in summary.json 'light_ratio' either way")
+    g4.add_argument("--no-light-ratio-prior", action="store_true",
+                    help="never use the light-ratio prior (diagnostic still computed)")
+    g5 = ap.add_mutually_exclusive_group()
+    g5.add_argument("--red-noise", action="store_true", default=None,
+                    help="inflate each TESS sector's errors by the time-averaging beta of its MAP "
+                         "residuals (red noise, ebfit/rednoise.py; jitter frozen) and refit. "
+                         "Default: config.RED_NOISE (off)")
+    g5.add_argument("--no-red-noise", dest="red_noise", action="store_false", default=None)
     ap.add_argument("--no-systematics", action="store_true",
                     help="skip the systematics block (MAP refits with TESS l3 fixed at 0, and with "
                          "LD fixed at the table values; summary.json 'systematics')")
@@ -134,6 +150,40 @@ def gaia_prior_choice(args, crowding):
     if getattr(config, "L3_PRIOR_FROM_GAIA", False):
         return True, "config.L3_PRIOR_FROM_GAIA"
     return False, "default: off" + (f" (median CROWDSAP {med:.3f})" if np.isfinite(med) else "")
+
+
+def light_ratio_choice(args, diag):
+    """(use the light-ratio prior?, why): --no-light-ratio-prior, else (masses
+    inside the relation's range needed) --light-ratio-prior, else automatic
+    for eligible near twins (lightratio.diagnostic) if
+    config.LIGHT_RATIO_PRIOR_AUTO."""
+    if getattr(args, "no_light_ratio_prior", False):
+        return False, "--no-light-ratio-prior"
+    if not diag["prediction"]["in_range"] or not diag["dm_fit_per_set"]:
+        return False, "not available: " + diag["eligible_reason"]
+    if getattr(args, "light_ratio_prior", False):
+        return True, "--light-ratio-prior"
+    if not getattr(config, "LIGHT_RATIO_PRIOR_AUTO", False):
+        return False, "config.LIGHT_RATIO_PRIOR_AUTO off"
+    if diag["eligible"]:
+        return True, "automatic: " + diag["eligible_reason"]
+    return False, "automatic, not eligible: " + diag["eligible_reason"]
+
+
+def light_ratio_kw():
+    return dict(sigma_e=config.LIGHT_RATIO_SIGMA_E, rho=config.LIGHT_RATIO_SCATTER_RHO,
+                floor=config.LIGHT_RATIO_SIGMA_FLOOR, q_min=config.LIGHT_RATIO_Q_MIN)
+
+
+def light_ratio_line(d):
+    pr = d["prediction"]
+    if not pr["in_range"]:
+        return (f"  light ratio (TESS): fitted L2/L1 {d['L_fit']:.4f} (Dm {d['dm_fit']:+.4f} mag); no "
+                f"prediction (M1 {d['M1']:.3f}, M2 {d['M2']:.3f} Msun outside the relation's range)")
+    return (f"  light ratio (TESS): fitted L2/L1 {d['L_fit']:.4f} (Dm {d['dm_fit']:+.4f} mag), predicted "
+            f"{pr['L_pred']:.4f} (Dm {pr['dm_pred']:+.4f} +/- {pr['sigma']:.4f} relation, "
+            f"+/- {d.get('sigma_dm_K', float('nan')):.4f} from K1, K2) for q = {d['q']:.4f}; "
+            f"pull {d.get('pull', float('nan')):+.2f}")
 
 
 def default_l3_per_set(crowding, gaia_prior=False, fit_l3=None):
@@ -392,6 +442,39 @@ def prepare(args):
         extra["ld_table_clamped"] = bool(extra["limb_darkening"]["initial"]["clamped"]
                                          or info_map.get("clamped", False))
 
+    # light-ratio prior (near twins): decided at the MAP, its width fixed from the MAP masses;
+    # the prediction itself follows the current K1, K2 inside the fit
+    lr_used, lr_reason, lr_before = False, "no TESS data", None
+    if use_tess:
+        d0 = lightratio.diagnostic(fitter, fitter.unpack(theta_map), **light_ratio_kw())
+        lr_used, lr_reason = light_ratio_choice(args, d0)
+        lr_before = dict(dm_fit=d0["dm_fit"], L_fit=d0["L_fit"], k=d0["k"], pull=d0.get("pull"),
+                         M1=d0["M1"], M2=d0["M2"])
+        print(light_ratio_line(d0))
+        print(f"  light-ratio prior: {'USED' if lr_used else 'not used'} ({lr_reason})")
+        if lr_used:
+            fitter = dataclasses.replace(fitter, light_ratio_prior=lightratio.LightRatioPrior(
+                sigma=d0["prediction"]["sigma"]))
+            theta_map = fitter.optimise(theta_map)
+    # red noise: beta per TESS sector, errors inflated (jitter frozen), MAP refitted
+    rn_used = bool(use_tess and windowed and (config.RED_NOISE if args.red_noise is None else args.red_noise))
+    if rn_used:
+        print("  red-noise inflation of the TESS errors (time-averaging beta):")
+        fitter, theta_map, rn_info = rednoise.red_noise_refit(
+            fitter, theta_map, iterations=config.RED_NOISE_ITERATIONS)
+        extra["red_noise"] = dict(rn_info, used=True)
+    elif use_tess:
+        extra["red_noise"] = dict(used=False, reason="off (--red-noise to use it)" if windowed
+                                  else "needs eclipse windows (--baseline-deg > 0)")
+    if use_tess:
+        d1 = lightratio.diagnostic(fitter, fitter.unpack(theta_map), **light_ratio_kw())
+        d1.update(prior_used=bool(lr_used), prior_reason=lr_reason, before_prior=lr_before,
+                  prior_sigma=float(fitter.light_ratio_prior.sigma) if lr_used else None,
+                  settings=light_ratio_kw())
+        if lr_used or rn_used:
+            print(light_ratio_line(d1) + "  (final)")
+        extra["light_ratio"] = d1
+
     out = config.RESULTS / str(sid)
     extra["dropped_eclipses"] = [dict(sector=s, kind=k, t_conj=t, n_before=a, n_after=b)
                                  for s, k, t, a, b in dropped]
@@ -452,6 +535,10 @@ def prepare(args):
                             fit_l3=args.fit_l3, fit_ld=args.fit_ld,
                             gaia_l3_prior=bool(gaia_used),
                             marginalise_baselines_mcmc=bool(windowed and config.MARGINALISE_BASELINES_MCMC))
+    if lr_used:        # only when used, so the options of earlier runs (and their chains) still match
+        extra["options"]["light_ratio_prior"] = True
+    if rn_used:
+        extra["options"]["red_noise"] = True
     return dict(fitter=fitter, guess=guess, theta_map=theta_map, extra=extra, out=out,
                 label=f"Gaia {sid}", sid=sid)
 

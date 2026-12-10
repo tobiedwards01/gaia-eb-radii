@@ -33,6 +33,14 @@ def absolute_parameters(P, e, inc, K1, K2, r1, r2):
                 logg1=logg1, logg2=logg2, q=K1_ms / K2_ms)
 
 
+def masses(P, e, inc, K1, K2):
+    """(M1, M2) in Msun, as in absolute_parameters (without the radii)."""
+    P_s = np.asarray(P) * DAY
+    K1_ms, K2_ms = np.asarray(K1) * 1e3, np.asarray(K2) * 1e3
+    fac = (1 - np.asarray(e) ** 2) ** 1.5 * P_s * (K1_ms + K2_ms) ** 2 / (2 * np.pi) / np.sin(inc) ** 3
+    return fac * K2_ms / GM_SUN, fac * K1_ms / GM_SUN
+
+
 def semi_major_axis(P_days, Mtot_msun):
     """Kepler's third law, a in Rsun. Handy for building simulations."""
     P_s = P_days * DAY

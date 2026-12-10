@@ -161,6 +161,12 @@ class PhotSet:
     l3_gaia: float = float("nan")    # third light implied by Gaia DR3 neighbours (NaN: none), and
     l3_gaia_sigma: float = float("nan")   # its per-set (independent) error: used with l3_from_gaia
     l3_gaia_weight: float = 1.0      # sensitivity of this set's l3 to the band's common offset
+    # Red-noise inflation (ebfit.rednoise): with fit_jitter False the set has no lnjit_<set>;
+    # err is then the TOTAL per-point sigma, beta x sqrt(err0^2 + jitter_MAP^2), the white
+    # jitter frozen at its MAP value (so the jitter cannot shrink to undo beta)
+    fit_jitter: bool = True
+    beta: float = 1.0                # red-noise factor folded into err (1: none)
+    jitter_frozen: float = float("nan")   # the frozen white jitter [flux units] (reporting)
 
     @property
     def windowed(self):
@@ -259,6 +265,9 @@ class EBFitter:
     rv_outliers: bool = True      # mixture model for outlying RV measurements (f_out_rv)
     rv_outlier_sigma: float | None = None   # km/s; None: from the data (see below)
     marginalise_baselines: bool = False     # add -1/2 log det of each baseline's normal matrix
+    light_ratio_prior: object | None = None  # lightratio.LightRatioPrior: Gaussian prior on the
+                                             # band's mean -2.5 log10(J k^2) around the value the
+                                             # empirical relation predicts from the current masses
 
     def __post_init__(self):
         bands = sorted({p.band for p in self.phot})
@@ -282,7 +291,8 @@ class EBFitter:
         for p in self.phot:
             if not p.windowed:
                 names += [f"norm_{p.name}"]
-            names += [f"lnjit_{p.name}"]
+            if p.fit_jitter:
+                names += [f"lnjit_{p.name}"]
         names += ["K1", "K2", "gamma"]
         if self.rv is not None:
             names += ["lnjit_rv"]
@@ -438,7 +448,7 @@ class EBFitter:
         at once from bincount sums; outside windows (if a set has such
         points: eclipse_window_sets no longer keeps any) one weighted
         least-squares constant."""
-        var = s.err**2 + np.exp(2 * p[f"lnjit_{s.name}"])
+        var = s.err**2 + np.exp(2 * p[f"lnjit_{s.name}"]) if s.fit_jitter else s.err**2
         W = self._win.get(s.name)
         if W is None:
             return np.full_like(m0, p[f"norm_{s.name}"]), var, 0.0
@@ -570,6 +580,44 @@ class EBFitter:
                     out.append((max(0.0, s.ld_i0_min - i0) / LD_I0_WALL, n2))
         for n, (mu, sig) in self.gaussian_priors.items():
             out.append(((p[n] - mu) / sig, n))
+        if self.light_ratio_prior is not None:
+            r = self.light_ratio_residual(p)
+            if r is not None:
+                out.append((r, "k"))
+        return out
+
+    def light_ratio_sets(self):
+        """Sets of the band of the light-ratio prior (none without the prior)."""
+        lr = self.light_ratio_prior
+        return [] if lr is None else [s for s in self.phot if s.band == lr.band]
+
+    def light_ratio_residual(self, p):
+        """(Dm_fit - Dm_pred) / sigma of the light-ratio prior: Dm_fit the mean
+        over the band's sets of -2.5 log10(J_set k^2), Dm_pred from the masses
+        of the current K1, K2, P, e, i (ebfit.lightratio). None if the band has
+        no data here (e.g. a jackknife subset without it)."""
+        lr = self.light_ratio_prior
+        sets = self.light_ratio_sets()
+        if not sets:
+            return None
+        from .physics import masses
+        e = p["secosw"] ** 2 + p["sesinw"] ** 2
+        m1, m2 = masses(p["P"], e, np.arccos(p["cosi"]), p["K1"], p["K2"])
+        js = {}
+        for s in sets:              # one entry per distinct J parameter (shared J counted once)
+            n = f"J_{s.name}" if s.band in self._jset else f"J_{s.band}"
+            js[n] = p[n]
+        dm_fit = float(np.mean([-2.5 * np.log10(v * p["k"] ** 2) for v in js.values()]))
+        dm_pred = float(lr.predict(float(m1), float(m2)))
+        return (dm_fit - dm_pred) / lr.sigma
+
+    def _shared_prior_params(self):
+        """Set-owned parameters that also enter a prior term shared between sets
+        (the J_<set> of the light-ratio prior): the least-squares Jacobian must
+        step them one at a time, not grouped by kind."""
+        out = set()
+        for s in self.light_ratio_sets():
+            out.add(f"J_{s.name}")
         return out
 
     def log_prior(self, p):
@@ -805,10 +853,11 @@ class EBFitter:
         x0 = np.clip(theta[free], lo + eps, hi - eps)
         steps = self._fd_steps()[free]
         own = self._owner()
+        shared = self._shared_prior_params()
         names = [self.names[i] for i in free]
         groups = {}
         for j, n in enumerate(names):
-            key = ("set", n.split("_", 1)[0]) if n in own else ("glob", j)
+            key = ("set", n.split("_", 1)[0]) if n in own and n not in shared else ("glob", j)
             groups.setdefault(key, []).append(j)
         rows, prior_rows = self._row_map(theta)
 
@@ -881,6 +930,8 @@ class EBFitter:
         p = self.unpack(theta)
         for s in self.phot:
             n = f"lnjit_{s.name}"
+            if n not in p:          # jitter frozen (red-noise inflated errors)
+                continue
 
             def nll(v, n=n, s=s):
                 p[n] = v
