@@ -99,7 +99,8 @@ Flags beyond the basics (`--no-tess`, `--bands`, `--nsteps`, `--burn`):
 | `--teff <K>` | System Teff for the LD tables (default: from Gaia BP-RP via the Mamajek dwarf sequence; the secondary's Teff follows from the fitted surface-brightness ratio) |
 | `--baseline-deg <n>` | Degree of the local baseline fitted to the raw TESS flux around each eclipse (default 2; see below). `0`: fit the detrended flux instead, as before |
 | `--no-j-per-set` | One surface-brightness ratio for all TESS sectors instead of one per sector |
-| `--l3-per-set <bands>` | Third light per data set (TESS: per sector) with a Gaussian prior of width `L3_SET_PRIOR_SIGMA` (0.02) around the band value. Default: TESS for crowded targets (CROWDSAP < 0.9), else none |
+| `--l3-per-set <bands>` | Third light per data set (TESS: per sector) with a Gaussian prior of width `L3_SET_PRIOR_SIGMA` (0.02) around the band value. Default: TESS for crowded targets (CROWDSAP < 0.9) or when the Gaia l3 prior is in use, else none |
+| `--no-gaia-l3-prior` | Do not derive the TESS l3 prior from the Gaia DR3 neighbours (`config.L3_PRIOR_FROM_GAIA`, see "Gaia-based third-light prior" below) |
 
 TESS is split into one data set per sector (`tess_s<N>`), each with its own
 jitter, and by default its own surface-brightness ratio `J_tess_s<N>` (spots
@@ -173,6 +174,28 @@ below CROWDSAP − 1, i.e. a negative implied contamination. If that and the
 limb-darkening warning below occur together, an escalated WARNING says that
 l3 and limb darkening are trading off and the radii are not reliable without
 an external light ratio (`l3_ld_degeneracy_warning`).
+
+**Gaia-based third-light prior** (`ebfit/contamination.py`, on by default,
+`--no-gaia-l3-prior` to switch off). For each TESS light-curve file the Gaia
+DR3 sources within 2.5′ (one TAP cone query, cached in
+`data/gaia_neighbours_<id>_r2.5_cache.csv`) are moved with their proper
+motions to the sector's mid-time, placed with the APERTURE extension's WCS,
+given TESS magnitudes with the TIC-8 relation (Stassun et al. 2019, eq. 1-2),
+spread with a Gaussian PSF whose width reproduces SPOC's FLFRCSAP for the
+target (0.8-1.1 px for our targets), and summed over the optimal-aperture
+pixels. That gives the true contamination C_true and
+l3_implied = CROWDSAP / (1 − C_true) − 1 (inverse of the formula above).
+Each sector's l3 then gets a prior around l3_implied + `l3_TESS`, where
+`l3_TESS` is now a common offset (prior 0 ± the error shared by all
+sectors: T magnitudes, PSF shape; at least `L3_GAIA_SIGMA_FLOOR`) and the
+per-sector width is the independent rest (pointing, PSF variation; at least
+`L3_GAIA_SET_SIGMA_FLOOR`), from a Monte Carlo. l3 is per sector by default
+then (`L3_PER_SET_WITH_GAIA_PRIOR`). Offline, or without light-curve files,
+the CROWDSAP-based prior above is used. `summary.json` stores the
+per-sector values under `tess_l3_prior` (and `C_true_gaia`,
+`l3_implied_gaia` in `tess_crowding`). CM Dra: C_true 1.7-2.6% (the white
+dwarf companion ~1.5-2%, a background star 0.4%) against SPOC's 2.5-3.2%,
+so l3_implied = −0.001 to −0.011.
 
 **Systematics block.** After the main MAP, step 4 refits (MAP, from the main
 solution) (i) with the TESS l3 fixed at 0 and (ii) with the limb darkening
