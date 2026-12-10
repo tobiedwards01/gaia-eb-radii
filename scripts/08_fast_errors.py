@@ -108,6 +108,10 @@ def main():
     ap.add_argument("--workers", type=int, default=1,
                     help="processes for the Hessian evaluations (default 1)")
     ap.add_argument("--nsamples", type=int, default=50000)
+    ap.add_argument("--fix-params", default=None, metavar="REGEX",
+                    help="also report errors CONDITIONAL on the parameters whose names match REGEX "
+                         "being fixed at the MAP (e.g. '^lnjit_tess'), next to the marginal errors: "
+                         "tests whether those nuisance parameters can be fixed instead of sampled")
     args = ap.parse_args()
     _below_normal_priority()
     t0 = time.time()
@@ -172,6 +176,43 @@ def main():
         seconds=dict(map=t_map, hessian=t_h), derived=rows,
         fitted_sigma=dict(zip(fitter.names, map(float, sig)))), indent=1))
     print(f"Written {out / 'fast_errors.json'}")
+    np.savez_compressed(out / "fast_errors_hessian.npz", hessian=H, theta=theta, names=np.array(fitter.names))
+
+    if args.fix_params:
+        import re
+        fixed = np.array([bool(re.search(args.fix_params, n)) for n in fitter.names])
+        if not fixed.any():
+            print(f"--fix-params {args.fix_params!r} matches no parameter")
+            return
+        free = ~fixed
+        # conditional covariance of the free parameters given the fixed ones at the MAP:
+        # the inverse of the free-free block of -H (marginal: the free-free block of inv(-H))
+        Cc = np.linalg.inv(-H[np.ix_(free, free)])
+        flat_c = np.tile(theta, (args.nsamples, 1))
+        flat_c[:, free] = rng.multivariate_normal(theta[free], Cc, size=args.nsamples)
+        der_c = fit.derived_samples(fitter, flat_c)
+        cond = fit.summarise({k: der_c[k] for k in KEYS if k in der_c})
+        # the parameters that move most: free-parameter sigma ratio, conditional / marginal
+        rs = np.sqrt(np.diag(Cc)) / sig[free]
+        names_free = [n for n, f in zip(fitter.names, free) if f]
+        worst = sorted(zip(rs, names_free))[:5]
+        print(f"\nFixing {int(fixed.sum())} parameters matching {args.fix_params!r} at the MAP:")
+        print(f"  {'':8s} {'marginal':>10s} {'fixed':>10s} {'ratio':>6s}")
+        rows_c = {}
+        for k in KEYS:
+            if k not in cond:
+                continue
+            em = rows[k]["err"]
+            ec = 0.5 * (cond[k]["err_minus"] + cond[k]["err_plus"])
+            rows_c[k] = dict(err_marginal=em, err_fixed=ec, ratio=ec / em,
+                             shift_sigma=(cond[k]["value"] - fast[k]["value"]) / em)
+            print(f"  {k:8s} {em:10.3g} {ec:10.3g} {ec / em:6.3f}")
+        print("  free parameters whose sigma shrinks most (fixed / marginal): "
+              + ", ".join(f"{n} {r:.3f}" for r, n in worst))
+        (out / "fast_errors_fixed.json").write_text(json.dumps(dict(
+            fix_params=args.fix_params, n_fixed=int(fixed.sum()), derived=rows_c,
+            free_sigma_ratio=dict(zip(names_free, map(float, rs)))), indent=1))
+        print(f"Written {out / 'fast_errors_fixed.json'}")
 
 
 if __name__ == "__main__":
