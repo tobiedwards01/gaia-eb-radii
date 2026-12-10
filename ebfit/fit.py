@@ -28,7 +28,8 @@ Optional, per band (BandSettings):
                                or h1a_, h2a_, h1b_, h2b_<band> (power-2)
       with Gaussian priors of widths ld_prior_sigma around ld1, ld2 (e.g. from
       ebfit.ld: theoretical tables) if given. h1, h2 live in the box
-      0 < h1 < 1, 0 < h2 < H2_MAX, which maps onto valid laws (c > 0, alpha > 0).
+      0 < h1 < 1, 0 < h2 < H2_MAX, which maps onto valid laws (c > 0, alpha > 0),
+      optionally with a wall at I(0) = h1 - h2 >= ld_i0_min (see LD_I0_WALL).
 
 Exposure time: each PhotSet has an exposure time texp and a number of
 sub-samples nsub; with nsub > 1 the eclipse model is averaged over the
@@ -74,6 +75,14 @@ from . import model
 L3_RANGE = (-0.1, 0.9)
 L3_PRIOR_SIGMA = 0.05
 L3_SET_PRIOR_SIGMA = 0.02   # per-set l3 around the band value (sector-to-sector crowding)
+# Per-set l3 (PhotSet.crowdsap known): PDCSAP has had (1 - CROWDSAP) of the
+# aperture flux removed, so the physical region is l3 >= CROWDSAP - 1 (no
+# negative contamination). The lower bound is that minus L3_SET_SLACK, but not
+# below L3_SET_LOWER_FLOOR, and the prior width grows with the crowding:
+# sigma_set = max(l3_set_sigma, L3_SET_SIGMA_CROWD * (1 - CROWDSAP)).
+L3_SET_SLACK = 0.05
+L3_SET_LOWER_FLOOR = -0.6
+L3_SET_SIGMA_CROWD = 0.1
 
 # RV outliers (Hogg, Bovy & Lang 2010): each RV measurement (rv1 and rv2
 # separately) comes from the orbit with probability 1 - f_out_rv, or from a
@@ -97,10 +106,19 @@ E_MAX = 0.9
 # below Teff ~ 3250 K, i.e. h2 > h1 is allowed there. An upper bound of 1 on h2
 # came close to the tabulated values of the coolest stars.
 H2_MAX = 1.5
+# Optional lower limit on the limb intensity I(0) = h1 - h2 of fitted power-2
+# laws (BandSettings.ld_i0_min, config.LD_I0_MIN, driver flag --ld-i0-min): a
+# one-sided Gaussian "wall" of width LD_I0_WALL below the limit, i.e. a
+# violation by LD_I0_WALL costs 1 in chi^2. A wall rather than a hard bound,
+# because the least-squares box cannot express a bound on h2 - h1 and a hard
+# cut would make the MAP sit on a -inf edge of the MCMC posterior.
+LD_I0_WALL = 0.002
 
 
 def power2_valid(c, alpha):
-    """True for a usable power-2 law: finite c > 0 and alpha > 0."""
+    """True for a usable power-2 law: finite c > 0 and alpha > 0. Inside the
+    h box this always holds (see above): it is kept as a cheap guard for
+    laws given in (c, alpha) directly."""
     return bool(np.isfinite(c) and np.isfinite(alpha) and c > 0 and alpha > 0)
 
 
@@ -125,6 +143,7 @@ class PhotSet:
     xwin: np.ndarray | None = None   # (t - window centre) / window half-width, for the baseline
     texp: float = 0.0    # exposure (integration) time [d]; the model is averaged over it
     nsub: int = 1        # sub-samples per exposure (1: instantaneous model, e.g. Gaia, TESS 20 s)
+    crowdsap: float = float("nan")   # SPOC CROWDSAP of this set (NaN: unknown); sets the per-set l3 bounds/prior
 
     @property
     def windowed(self):
@@ -158,6 +177,8 @@ class BandSettings:
     l3_per_set: bool = False     # third light l3_<set> per data set
     l3_set_sigma: float = L3_SET_PRIOR_SIGMA
     baseline_deg: int = 2        # polynomial degree of the eclipse-window baselines
+    ld_i0_min: float | None = None   # power-2 with fit_ld: wall at I(0) = h1 - h2 >= this
+                                 # (see LD_I0_WALL); None: no limit beyond the h box
 
     def __post_init__(self):
         if self.fit_ld is True:
@@ -166,6 +187,21 @@ class BandSettings:
             raise ValueError(f"fit_ld must be False, True, 'shared' or 'per_star', not {self.fit_ld!r}")
         if self.ld_law not in model.LD_LAWS:
             raise ValueError(f"ld_law must be one of {model.LD_LAWS}")
+
+    def l3_set_bounds(self, crowdsap):
+        """(lower, upper) bounds of a per-set l3: lower = max(CROWDSAP - 1 -
+        L3_SET_SLACK, L3_SET_LOWER_FLOOR) when CROWDSAP is known, else
+        L3_RANGE[0]."""
+        lo = L3_RANGE[0]
+        if crowdsap is not None and np.isfinite(crowdsap):
+            lo = max(float(crowdsap) - 1.0 - L3_SET_SLACK, L3_SET_LOWER_FLOOR)
+        return lo, L3_RANGE[1]
+
+    def l3_set_sigma_for(self, crowdsap):
+        """Prior width of a per-set l3: max(l3_set_sigma, 0.1 (1 - CROWDSAP))."""
+        if crowdsap is not None and np.isfinite(crowdsap):
+            return max(self.l3_set_sigma, L3_SET_SIGMA_CROWD * (1.0 - float(crowdsap)))
+        return self.l3_set_sigma
 
     def ld_names(self, band):
         """Names of the free limb-darkening parameters of this band."""
@@ -218,8 +254,10 @@ class EBFitter:
             else:
                 names += [f"J_{b}"]
         names += [f"l3_{b}" for b in bands if self.bands[b].fit_l3]
+        self._l3_sets = {}      # l3_<set> -> PhotSet, for the per-set bounds and prior
         for b in bands:
             if self.bands[b].l3_per_set:
+                self._l3_sets.update({f"l3_{s.name}": s for s in self.phot if s.band == b})
                 names += [f"l3_{s.name}" for s in self.phot if s.band == b]
         for b in bands:
             names += self.bands[b].ld_names(b)
@@ -414,6 +452,11 @@ class EBFitter:
                                        p["K1"], p["K2"], p["gamma"])
 
     # ------------------------------------------------------------- posterior
+    def l3_bounds(self, name):
+        """Hard bounds of the third-light parameter `name` (l3_<band> or l3_<set>)."""
+        ps = self._l3_sets.get(name)
+        return L3_RANGE if ps is None else self.bands[ps.band].l3_set_bounds(ps.crowdsap)
+
     def _in_bounds(self, p):
         e = p["secosw"] ** 2 + p["sesinw"] ** 2
         if not (0 <= e < E_MAX and 0 <= p["cosi"] < 1 and 0 < p["rsum"] < 0.8
@@ -425,8 +468,10 @@ class EBFitter:
                 return False
             if n.startswith("lnjit") and not -15 < v < 5:
                 return False
-            if n.startswith("l3_") and not L3_RANGE[0] < v < L3_RANGE[1]:
-                return False
+            if n.startswith("l3_"):
+                lo3, hi3 = self.l3_bounds(n)
+                if not lo3 < v < hi3:
+                    return False
             if n[:3] in ("q1_", "q2_", "h1_", "h1a", "h1b") and not 0 < v < 1:
                 return False
             if n[:3] in ("h2_", "h2a", "h2b") and not 0 < v < H2_MAX:
@@ -458,7 +503,7 @@ class EBFitter:
                 for ps in self.phot:
                     if ps.band == b:
                         n = f"l3_{ps.name}"
-                        out.append(((p[n] - centre) / s.l3_set_sigma, n))
+                        out.append(((p[n] - centre) / s.l3_set_sigma_for(ps.crowdsap), n))
             if s.fit_ld and s.ld_prior_sigma is not None:
                 names = s.ld_names(b)
                 c1, c2 = s.ld_prior_space(s.ld1), s.ld_prior_space(s.ld2)
@@ -474,6 +519,13 @@ class EBFitter:
                     owners = names
                 for v, c, sg, n in zip(vals, cen, sig, owners):
                     out.append(((v - c) / sg, n))
+            if s.fit_ld and s.ld_law == "power2" and s.ld_i0_min is not None:
+                # one term per law, always present (the residual vector has a fixed length)
+                names = s.ld_names(b)
+                pairs = [names] if s.fit_ld == "shared" else [names[:2], names[2:]]
+                for n1, n2 in pairs:
+                    i0 = p[n1] - p[n2]
+                    out.append((max(0.0, s.ld_i0_min - i0) / LD_I0_WALL, n2))
         for n, (mu, sig) in self.gaussian_priors.items():
             out.append(((p[n] - mu) / sig, n))
         return out
@@ -642,7 +694,7 @@ class EBFitter:
             elif n.startswith("lnjit"):
                 lo[i], hi[i] = -15, 5
             elif n.startswith("l3_"):
-                lo[i], hi[i] = L3_RANGE
+                lo[i], hi[i] = self.l3_bounds(n)
             elif n[:3] in ("q1_", "q2_", "h1_", "h1a", "h1b"):
                 lo[i], hi[i] = 0, 1
             elif n[:3] in ("h2_", "h2a", "h2b"):

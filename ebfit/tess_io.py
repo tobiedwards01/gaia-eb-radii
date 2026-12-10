@@ -61,9 +61,53 @@ def download_lightcurves(tic: int, outdir: Path):
     return paths
 
 
-def read_lightcurve(path) -> pd.DataFrame:
-    """PDCSAP flux, good-quality cadences, normalised to the file median."""
+def _num(x):
+    try:
+        x = float(x)
+    except (TypeError, ValueError):
+        return np.nan
+    return x if np.isfinite(x) else np.nan
+
+
+def exposure_from_header(hdr) -> float:
+    """Exposure (smearing) time [s] of one cadence from a TESS light-curve
+    header (extension 1): TIMEDEL [d], the cadence (TESS co-adds 2-s frames
+    over the whole cadence, so the light is spread over all of it), else
+    FRAMETIM [s] x NUM_FRM; NaN if neither is there."""
+    td = _num(hdr.get("TIMEDEL"))
+    if np.isfinite(td) and td > 0:
+        return 86400.0 * td
+    ft, nf = _num(hdr.get("FRAMETIM")), _num(hdr.get("NUM_FRM"))
+    if np.isfinite(ft) and np.isfinite(nf) and ft * nf > 0:
+        return ft * nf
+    return np.nan
+
+
+def header_info(path) -> dict:
+    """sector, exptime_s (see exposure_from_header), crowdsap and flfrcsap
+    (SPOC's crowding metric: fraction of the aperture flux from the target,
+    which PDCSAP has removed the rest of; and the fraction of the target's
+    flux inside the aperture) of one light-curve file."""
     from astropy.io import fits
+    h0, h1 = fits.getheader(path, 0), fits.getheader(path, 1)
+    return dict(sector=int(h0.get("SECTOR", -1)), exptime_s=exposure_from_header(h1),
+                crowdsap=_num(h1.get("CROWDSAP")), flfrcsap=_num(h1.get("FLFRCSAP")),
+                file=Path(path).name)
+
+
+def sector_headers(raw_dir) -> pd.DataFrame:
+    """header_info of every light-curve file below raw_dir (the download
+    directory of 03_download_tess.py), one row per file; empty if none."""
+    rows = [header_info(f) for f in sorted(Path(raw_dir).rglob("*lc.fits"))]
+    return pd.DataFrame(rows, columns=["sector", "exptime_s", "crowdsap", "flfrcsap", "file"])
+
+
+def read_lightcurve(path) -> pd.DataFrame:
+    """PDCSAP flux, good-quality cadences, normalised to the file median,
+    with the exposure time and crowding metrics of the file's header
+    (columns exptime_s, crowdsap, flfrcsap; see header_info)."""
+    from astropy.io import fits
+    info = header_info(path)
     with fits.open(path) as h:
         d = h[1].data
         sector = h[0].header.get("SECTOR", -1)
@@ -75,7 +119,8 @@ def read_lightcurve(path) -> pd.DataFrame:
     m = np.isfinite(t) & np.isfinite(f) & np.isfinite(e) & (q == 0)
     med = np.median(f[m])
     return pd.DataFrame(dict(time_btjd=t[m], flux=f[m] / med, flux_err=e[m] / med,
-                             band="TESS", sector=sector))
+                             band="TESS", sector=sector, exptime_s=info["exptime_s"],
+                             crowdsap=info["crowdsap"], flfrcsap=info["flfrcsap"]))
 
 
 def _clipped_lstsq(A, y, nsig=3.0):

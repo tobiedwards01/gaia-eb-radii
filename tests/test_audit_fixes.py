@@ -306,9 +306,17 @@ def test_phase_grid_smearing_matches_direct_supersampling():
         a = model.eclipse_losses_integrated(t, 120 / 86400, 5, *args, law="power2", grid_dt=0)
         b = model.eclipse_losses_integrated(t, 120 / 86400, 5, *args, law="power2")
         assert np.max(np.abs(np.subtract(a, b))) < 2e-7
-        # supersampling only near eclipse is exact: away from it the losses are 0 anyway
-        c = model.eclipse_losses(t, *args, law="power2")
-        assert np.all((np.asarray(a) == 0) | (np.asarray(c) > 0) | (np.abs(np.subtract(a, c)) < 1e-3))
+        # supersampling only near eclipse is exact: a point is skipped (loss exactly 0)
+        # only if no part of its exposure is eclipsed, and every point with some
+        # eclipsed part of its exposure gets a non-zero loss
+        h = 0.5 * 120 / 86400
+        lo, mid, hi = (np.add(*model.eclipse_losses(t + dt, *args, law="power2"))
+                       for dt in (-h, 0.0, h))
+        a_tot = np.add(*a)
+        clear = (lo == 0) & (mid == 0) & (hi == 0)    # eclipses last far longer than 2 min
+        assert clear.any() and (~clear).any()
+        assert np.all(a_tot[clear] == 0)
+        assert np.all(a_tot[mid > 0] > 0)
 
 
 def test_exposure_smearing_recovered_without_bias():
@@ -358,16 +366,27 @@ def test_sector_groups_by_season_or_equal():
 
 
 def test_jackknife_statistics():
+    """Delete-one-group jackknife: var = (G-1)/G sum (x_-g - mean)^2, bias =
+    mean - full, Student-t factor and the uncertainty of the error."""
     x = [1.0, 2.0, 3.0, 4.0]
-    st = pipeline.jackknife_statistics(x)
-    assert st["sd"] == pytest.approx(np.std(x, ddof=1))
-    assert st["err_jackknife"] == pytest.approx(np.std(x, ddof=1) / 2)
-    st = pipeline.jackknife_statistics([1.0, 3.0], weights=[3, 1])
-    assert st["weighted_mean"] == pytest.approx(1.5)
-    assert st["err_jackknife"] == pytest.approx(np.sqrt(0.75 * 0.25 + 0.25 * 2.25))
+    st = pipeline.jackknife_statistics(x, full=2.0)
+    assert st["err_jackknife"] == pytest.approx(np.sqrt(3 / 4 * 5.0))
+    assert st["mean_minus_full"] == pytest.approx(0.5) and st["full"] == 2.0
+    assert st["bias_jk"] == pytest.approx(3 * 0.5) and "bias" not in st   # (G - 1)(mean - full)
+    assert st["err_rel_uncertainty"] == pytest.approx(1 / np.sqrt(6))
+    assert st["t68"] == pytest.approx(1.1969, abs=1e-3)               # t(0.8413, 3 dof)
+    assert st["err68"] == pytest.approx(st["t68"] * st["err_jackknife"])
+    assert pipeline.jackknife_statistics([1.0, 2.0, 3.0])["t68"] == pytest.approx(1.3213, abs=1e-3)
+    # the delete-one replicates of a mean reproduce the standard error of the mean
+    rng = np.random.default_rng(1)
+    y = rng.normal(size=6)
+    reps = [np.delete(y, g).mean() for g in range(6)]
+    assert pipeline.jackknife_statistics(reps)["err_jackknife"] == pytest.approx(
+        np.std(y, ddof=1) / np.sqrt(6))
+    assert np.isnan(pipeline.jackknife_statistics([1.0])["err_jackknife"])
 
 
-def test_jackknife_fit_on_synthetic_sectors():
+def test_jackknife_fit_on_synthetic_sectors(tmp_path):
     raw = _tess(starts=(95.0, 495.0, 895.0, 1295.0), days=4.0, noise=1e-3, seed=4)
     sets, _ = pipeline.eclipse_window_sets(raw, _guess(), verbose=False)
     f = pipeline.make_fitter(sets, _rv_frame(swap=False), config,
@@ -376,15 +395,337 @@ def test_jackknife_fit_on_synthetic_sectors():
     th = f.optimise(f.initial_vector(g), verbose=False)
     times = {pipeline.set_sector(s.name): (s.t.min(), s.t.max()) for s in f.phot}
     groups, _ = pipeline.sector_groups(times, n_groups=4)
-    res = pipeline.jackknife_fit(f, th, groups, verbose=False)
-    assert len(res["groups"]) == 4 and all(len(r["sets"]) == 1 for r in res["groups"])
-    r1s = np.array([r["values"]["r1"] for r in res["groups"]])
+    res = pipeline.jackknife_fit(f, th, groups, verbose=False, per_group=True)
+    assert len(res["groups"]) == 4
+    assert all(len(r["sets"]) == 1 and r["sets"][0] not in [] for r in res["groups"])
+    r1s = np.array([r["values"]["r1"] for r in res["groups"]])        # each without one sector
     assert np.all(np.abs(r1s / R1 - 1) < 0.01)
     st = res["stats"]["r1"]
-    assert st["sd"] > 0 and st["err_jackknife"] == pytest.approx(st["sd"] / 2, rel=0.2)
-    assert set(res["stats"]) == set(pipeline.JACKKNIFE_KEYS)
+    G = 4
+    assert st["err_jackknife"] == pytest.approx(np.sqrt((G - 1) / G * np.sum((r1s - r1s.mean()) ** 2)))
+    assert st["mean_minus_full"] == pytest.approx(r1s.mean() - res["full"]["r1"])
+    assert st["bias_jk"] == pytest.approx((G - 1) * (r1s.mean() - res["full"]["r1"]))
+    # leave-one-out replicates scatter ~(G-1) times less than single groups; the
+    # jackknife error is close to the naive sd(alone)/sqrt(G)
+    assert st["err_jackknife"] == pytest.approx(st["sd_groups_alone"] / 2, rel=0.5)
+    assert set(res["stats"]) == set(pipeline.JACKKNIFE_KEYS) | {"a"}
     assert res["full"]["r1"] == pytest.approx(f.orbit(f.unpack(th))[3])
     # the subset fitter keeps the settings: one set left -> J_TESS from that set's J
     sub = pipeline.subset_fitter(f, ["tess_s11"])
     assert "J_TESS" in sub.names and sub.rv is f.rv and sub.bands["TESS"].ld1 == LD[0]
     assert pipeline.subset_start(sub, f.unpack(th))["J_TESS"] == pytest.approx(f.unpack(th)["J_tess_s11"])
+    # radii: jackknife (light curve) and MCMC (scale) errors in quadrature; masses from the MCMC
+    assert pipeline.combine_radius_errors(res["stats"], tmp_path / "none.npz") is None
+    rng = np.random.default_rng(2)
+    n = 4000
+    a = rng.normal(10.0, 0.05, n)
+    r1, r2 = rng.normal(R1, 1e-5, n), rng.normal(R2, 1e-5, n)
+    np.savez(tmp_path / "chain.npz", derived_a=a, derived_r1=r1, derived_r2=r2, derived_R1=r1 * a,
+             derived_R2=r2 * a, derived_M1=rng.normal(0.8, 0.01, n), derived_M2=rng.normal(0.7, 0.01, n))
+    c = pipeline.combine_radius_errors(res["stats"], tmp_path / "chain.npz")
+    sjk = max(res["stats"]["r1"]["err_jackknife"], 1e-5)   # light-curve part: max(jackknife, MCMC)
+    assert c["R1"]["sigma"] == pytest.approx(np.hypot(c["a"] * sjk, R1 * 0.05), rel=0.05)
+    assert c["R1"]["sigma_68"] > c["R1"]["sigma"]
+    assert c["M2"]["sigma"] == pytest.approx(0.01, rel=0.1)
+
+
+def test_jackknife_without_gaia_phot_refits_the_reference():
+    raw = _tess(starts=(95.0, 495.0, 895.0), days=3.0, noise=1e-3, seed=7)
+    sets, _ = pipeline.eclipse_window_sets(raw, _guess(), verbose=False)
+    t = np.linspace(90, 1300, 150)
+    gaia = pd.DataFrame(dict(time_btjd=t, flux=model.light_curve(t, P, T0, 0.0, np.pi / 2, INC, R1, R2,
+                                                                 0.9, *LD, law="power2"),
+                             flux_err=3e-3, band="G"))
+    frames = dict(sets, gaia_G=gaia)
+    f = pipeline.make_fitter(frames, _rv_frame(swap=False), config,
+                             band_options={"TESS": dict(POWER2, j_per_set=True), "G": POWER2})
+    g = pipeline.fill_guess(f, {**_guess(), "J_G": 0.9, "lnjit_rv": 0.6, "f_out_rv": 0.03})
+    th = f.optimise(f.initial_vector(g), verbose=False)
+    groups = [[10], [11], [12]]
+    with_g = pipeline.jackknife_fit(f, th, groups, verbose=False)
+    assert all("gaia_G" not in r["sets"] for r in with_g["groups"])   # never a jackknife group
+    assert with_g["full"]["r1"] == pytest.approx(f.orbit(f.unpack(th))[3])
+    without = pipeline.jackknife_fit(f, th, groups, keep_other_phot=False, verbose=False)
+    assert without["stats"]["r1"]["n_groups"] == 3
+    assert abs(without["full"]["r1"] / R1 - 1) < 0.01
+
+
+# ------------------------------------------------------------------ LD sanity / I(0) limit
+def _ld_fitter(**extra):
+    raw = _tess(days=3.0)
+    opts = dict(POWER2, fit_ld="per_star", ld_prior_sigma=(0.02, 0.05), **extra)
+    f = pipeline.make_fitter({"tess": raw}, None, config, priors=KPRI, band_options={"TESS": opts})
+    return f, pipeline.fill_guess(f, _guess())
+
+
+def test_ld_summary_flags_runaway_limb_darkening(capsys):
+    f, p = _ld_fitter()
+    s = pipeline.ld_summary(f, p)["TESS"]                  # at the table values: no warnings
+    assert s["warnings"] == [] and s["star1"]["h1_sigma"] == pytest.approx(0, abs=1e-9)
+    assert s["star1"]["I0"] == pytest.approx(s["star1"]["table_I0"])
+    h1, h2 = ld.power2_to_h(*LD[0])
+    q = dict(p, h2a_TESS=h2 + 0.2)                         # +4 sigma in h2
+    s = pipeline.ld_summary(f, q)["TESS"]
+    out = capsys.readouterr().out
+    assert s["star1"]["h2_sigma"] == pytest.approx(4.0)
+    assert len(s["warnings"]) == 1 and "h2" in s["warnings"][0] and "WARNING" in out
+    q = dict(p, h1a_TESS=0.60, h2a_TESS=0.66)              # I(0) = -0.06 < -0.05
+    s = pipeline.ld_summary(f, q, verbose=False)["TESS"]
+    assert any("I(0)" in w for w in s["warnings"]) and s["star1"]["I0"] == pytest.approx(-0.06)
+    fx = pipeline.make_fitter({"tess": _tess(days=3.0)}, None, config, priors=KPRI,
+                              band_options={"TESS": POWER2})
+    assert pipeline.ld_summary(fx, pipeline.fill_guess(fx, _guess()))["TESS"]["warnings"] == []
+
+
+def test_ld_i0_limit_is_a_one_sided_wall():
+    f, p = _ld_fitter(ld_i0_min=-0.05)
+    g, _ = _ld_fitter()
+    n_terms = len(g.prior_terms(p))
+    assert len(f.prior_terms(p)) == n_terms + 2            # one term per star, always present
+    inside = dict(p, h1a_TESS=0.70, h2a_TESS=0.74)         # I(0) = -0.04: no penalty
+    assert f.log_prior(inside) == pytest.approx(g.log_prior(inside))
+    out = dict(p, h1a_TESS=0.70, h2a_TESS=0.76)            # I(0) = -0.06: 0.01 below the wall
+    pen = (0.01 / fit.LD_I0_WALL) ** 2 / 2
+    assert g.log_prior(out) - f.log_prior(out) == pytest.approx(pen, rel=1e-6)
+    # a fit pushed towards I(0) << 0 (prior centre there) stops at the wall
+    f2, _ = _ld_fitter(ld_i0_min=-0.05)
+    f2.bands["TESS"].ld1 = ld.h_to_power2(0.6, 0.9)        # I(0) = -0.3 table value
+    th = f2.optimise(f2.initial_vector(pipeline.fill_guess(f2, _guess())), verbose=False)
+    q = f2.unpack(th)
+    assert q["h1a_TESS"] - q["h2a_TESS"] > -0.05 - 3 * fit.LD_I0_WALL
+
+
+# ------------------------------------------------------------------ cadence-adaptive windows
+def test_min_side_adapts_to_long_cadence(capsys):
+    g = _guess()
+    fast = _tess(starts=(95.0,), days=12.0, cad_min=2.0)
+    s_fast, d_fast = pipeline.eclipse_window_sets(fast, g, verbose=False)
+    s_fix, d_fix = pipeline.eclipse_window_sets(fast, g, min_side=10, verbose=False)
+    assert pipeline.window_type_counts(s_fast) == pipeline.window_type_counts(s_fix)
+    ffi = _tess(starts=(95.0,), days=12.0, cad_min=30.0)
+    s_old, _ = pipeline.eclipse_window_sets(ffi, g, min_side=10, verbose=False)
+    assert s_old == {}                                     # the fixed rule dropped everything
+    s_new, dropped = pipeline.eclipse_window_sets(ffi, g)
+    c = pipeline.window_type_counts(s_new)["tess_s10"]
+    assert c["primary"] >= 4 and c["secondary"] >= 4 and not dropped
+    assert "WARNING" not in capsys.readouterr().out        # 3 points per wing here
+    pipeline.eclipse_window_sets(_tess(starts=(95.0,), days=12.0, cad_min=60.0), g)
+    assert "WARNING" in capsys.readouterr().out            # 1-2 points per wing: warned
+    # a gap that removes one wing still drops that eclipse at any cadence
+    gapped = ffi[~((ffi.time_btjd > T0 + 0.005) & (ffi.time_btjd < T0 + 0.3))]
+    _, dropped = pipeline.eclipse_window_sets(gapped, g, verbose=False)
+    assert len(dropped) == 1 and dropped[0][1] == "primary"
+
+
+# ------------------------------------------------------------------ headers: exposure, crowding
+def test_exposure_from_header_and_attach():
+    from ebfit import tess_io
+    assert tess_io.exposure_from_header({"TIMEDEL": 120 / 86400}) == pytest.approx(120.0)
+    assert tess_io.exposure_from_header({"FRAMETIM": 2.0, "NUM_FRM": 900}) == pytest.approx(1800.0)
+    assert np.isnan(tess_io.exposure_from_header({}))
+    raw = pd.concat([_tess(starts=(95.0,), days=1.0, cad_min=2.0),
+                     _tess(starts=(495.0,), days=1.0, cad_min=10.0).assign(sector=11),
+                     _tess(starts=(895.0,), days=1.0, cad_min=2.0).assign(sector=12)])
+    hdr = pd.DataFrame(dict(sector=[10, 10, 11], exptime_s=[20.0, 120.0, 600.0],
+                            crowdsap=[0.6, 0.61, 0.95], flfrcsap=[0.8, 0.8, 0.9], file=list("abc")))
+    df = pipeline.attach_sector_headers(raw, hdr)
+    s10, s11, s12 = (df[df.sector == k] for k in (10, 11, 12))
+    assert np.all(s10.exptime_s == 120.0) and np.all(s10.crowdsap == 0.61)   # the matching cadence
+    assert np.all(s11.exptime_s == 600.0) and np.all(np.isnan(s12.exptime_s))
+    df = pipeline.add_exposure_times(df)                   # header values kept, the gap filled
+    assert np.all(df[df.sector == 12].exptime_s.round(3) == 120.0)
+    assert np.all(df[df.sector == 11].exptime_s == 600.0)
+    # a header exposure differing from the time step wins (e.g. a sector with dropped cadences)
+    odd = raw[raw.sector == 10].assign(exptime_s=200.0)
+    assert np.all(pipeline.add_exposure_times(odd).exptime_s == 200.0)
+
+
+def test_crowding_summary_warns_for_crowded_targets(capsys):
+    raw = _tess(starts=(95.0, 495.0), days=1.0)
+    assert pipeline.crowding_summary(raw) == {}
+    df = raw.assign(crowdsap=np.where(raw.sector == 10, 0.97, 0.56), flfrcsap=0.8)
+    c = pipeline.crowding_summary(df)
+    assert c[10]["crowdsap"] == pytest.approx(0.97) and c[11]["crowdsap"] == pytest.approx(0.56)
+    assert c[10]["l3_if_no_contaminant"] == pytest.approx(-0.03)
+    # PDCSAP model: aperture flux = binary + true contaminant C; SPOC subtracts (1 - c)
+    # of it. The l3 seen in the normalised PDCSAP flux maps back to C
+    for C_true, crowd in ((0.0, 0.97), (0.40, 0.56), (0.10, 0.85)):
+        T, A = 1 - C_true, 1.0
+        l3 = (A - T - (1 - crowd) * A) / T
+        assert pipeline.contamination_fraction(crowd, l3) == pytest.approx(C_true)
+    assert pipeline.contamination_fraction(0.97, -0.03) == pytest.approx(0.0)
+    out = capsys.readouterr().out
+    assert "WARNING: crowded" in out and "--fit-l3" in out
+    pipeline.crowding_summary(df.assign(crowdsap=0.97))
+    assert "WARNING" not in capsys.readouterr().out
+
+
+# ------------------------------------------------------------------ audit round 3
+def _driver():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "fit_system", Path(__file__).resolve().parents[1] / "scripts" / "04_fit_system.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_driver_default_free_tess_l3_and_flag_without_bands_gives_none():
+    ap = _driver().make_parser()
+    assert ap.parse_args(["--id", "1"]).fit_l3 == ["TESS"]
+    assert ap.parse_args(["--id", "1", "--fit-l3"]).fit_l3 == []
+    assert ap.parse_args(["--id", "1"]).no_systematics is False
+    assert ap.parse_args(["--id", "1", "--no-systematics"]).no_systematics is True
+
+
+def test_crowded_target_turns_on_per_set_l3():
+    drv = _driver()
+    crowded = {10: dict(crowdsap=0.97), 11: dict(crowdsap=0.80)}
+    assert "TESS" in drv.default_l3_per_set(crowded)
+    assert "TESS" not in drv.default_l3_per_set({10: dict(crowdsap=0.97), 11: dict(crowdsap=0.95)})
+    assert "TESS" not in drv.default_l3_per_set({})
+
+
+def _crowded_fitter(c10=0.535, c11=float("nan")):
+    raw = _tess(starts=(95.0, 495.0), days=3.0, noise=1e-3)
+    raw = raw.assign(crowdsap=np.where(raw.sector == 10, c10, c11))
+    sets, _ = pipeline.eclipse_window_sets(raw, _guess(), verbose=False)
+    sets = {k: v.assign(crowdsap=raw.crowdsap[v.index]) for k, v in sets.items()}
+    f = pipeline.make_fitter(sets, None, config, priors=KPRI,
+                             fit_l3=["TESS"], band_options={"TESS": dict(POWER2, l3_per_set=True)})
+    return f, pipeline.fill_guess(f, _guess())
+
+
+def test_per_set_l3_bounds_and_prior_sigma_from_crowdsap():
+    import pickle
+    f, p = _crowded_fitter()
+    assert f.phot[0].crowdsap == pytest.approx(0.535) and np.isnan(f.phot[1].crowdsap)
+    assert f.l3_bounds("l3_tess_s10") == (pytest.approx(0.535 - 1 - 0.05), fit.L3_RANGE[1])
+    assert f.l3_bounds("l3_tess_s11") == fit.L3_RANGE            # unknown CROWDSAP: -0.1
+    assert f.l3_bounds("l3_TESS") == fit.L3_RANGE
+    lo, hi = f.param_bounds()
+    assert lo[f.idx["l3_tess_s10"]] == pytest.approx(-0.515) and lo[f.idx["l3_tess_s11"]] == -0.1
+    assert f._in_bounds(dict(p, l3_tess_s10=-0.4)) and not f._in_bounds(dict(p, l3_tess_s10=-0.52))
+    assert not f._in_bounds(dict(p, l3_tess_s11=-0.2))
+    # floor at -0.6
+    b = f.bands["TESS"]
+    assert b.l3_set_bounds(0.1)[0] == -0.6 and b.l3_set_bounds(0.99)[0] == pytest.approx(-0.06)
+    # sigma_set = max(L3_SET_PRIOR_SIGMA, 0.1 (1 - CROWDSAP))
+    q = dict(p, l3_TESS=0.0, l3_tess_s10=-0.1, l3_tess_s11=-0.1)
+    terms = dict((n, r) for r, n in f.prior_terms(q))
+    assert terms["l3_tess_s10"] == pytest.approx(-0.1 / (0.1 * (1 - 0.535)))
+    assert terms["l3_tess_s11"] == pytest.approx(-0.1 / config.L3_SET_PRIOR_SIGMA)
+    assert b.l3_set_sigma_for(0.99) == config.L3_SET_PRIOR_SIGMA
+    # still picklable (Windows spawn pool) and the copy keeps the bounds
+    f2 = pickle.loads(pickle.dumps(f))
+    assert f2.l3_bounds("l3_tess_s10") == f.l3_bounds("l3_tess_s10")
+    assert f2.log_prob(f.initial_vector(p)) == pytest.approx(f.log_prob(f.initial_vector(p)))
+    sub = pipeline.subset_fitter(f, ["tess_s10"])
+    assert sub.l3_bounds("l3_tess_s10")[0] == pytest.approx(-0.515)
+
+
+def test_unphysical_l3_warning_and_escalation(capsys):
+    f, p = _crowded_fitter(c10=0.95, c11=0.95)
+    ok = pipeline.l3_physical_check(f, dict(p, l3_tess_s10=-0.04, l3_tess_s11=0.0))
+    assert ok["unphysical"] == [] and "WARNING" not in capsys.readouterr().out
+    bad = pipeline.l3_physical_check(f, dict(p, l3_tess_s10=-0.06, l3_tess_s11=0.0))
+    assert bad["unphysical"] == ["tess_s10"] and "WARNING: tess_s10" in capsys.readouterr().out
+    r = bad["sets"]["tess_s10"]
+    assert r["unphysical"] and r["contamination"] == pytest.approx(1 - 0.95 / 0.94) and r["contamination"] < 0
+    ld_ok, ld_bad = {"TESS": dict(warnings=[])}, {"TESS": dict(warnings=["TESS star1: h1 off"])}
+    assert not pipeline.l3_ld_escalation(bad, ld_ok) and not pipeline.l3_ld_escalation(ok, ld_bad)
+    capsys.readouterr()
+    assert pipeline.l3_ld_escalation(bad, ld_bad) is True
+    out = capsys.readouterr().out
+    assert "trading off" in out and "external light ratio" in out
+    # sets without CROWDSAP are not checked
+    f2, p2 = _crowded_fitter(c10=float("nan"))
+    assert pipeline.l3_physical_check(f2, p2)["sets"] == {}
+
+
+def test_truncated_only_events_are_dropped_by_the_geometric_wing_count():
+    g = _guess()
+    raw = _tess(starts=(95.0,), days=12.0, cad_min=2.0)
+    half = g["rsum"] * P / (2 * np.pi)
+    tc = T0 + P * np.arange(-5, 6)[:, None] + np.array([0.0, P / 2])[None, :]
+    near = np.abs(raw.time_btjd.to_numpy()[:, None] - tc.reshape(1, -1)).min(axis=1)
+    # every eclipse keeps only ~1/4 of each wing on both sides
+    trunc = raw[near < 1.05 * half + 0.25 * 0.95 * half]
+    sets, dropped = pipeline.eclipse_window_sets(trunc, g, verbose=False)
+    assert sets == {} and len(dropped) >= 8
+    # the old rule (observed maximum only) would have kept them
+    nl = dropped[0][3]
+    assert 0 < nl < 0.5 * (0.95 * half / (2 / 1440))
+    sets_ok, dropped_ok = pipeline.eclipse_window_sets(raw, g, verbose=False)
+    assert sets_ok and not dropped_ok
+
+
+def _chain(tmp_path, sig_r=1e-4, options=None):
+    rng = np.random.default_rng(5)
+    n = 4000
+    a = rng.normal(10.0, 0.05, n)
+    r1, r2 = rng.normal(0.085, sig_r, n), rng.normal(0.08, sig_r, n)
+    np.savez(tmp_path / "chain.npz", derived_a=a, derived_r1=r1, derived_r2=r2, derived_R1=r1 * a,
+             derived_R2=r2 * a, derived_M1=rng.normal(0.8, 0.01, n), derived_M2=rng.normal(0.7, 0.01, n))
+    if options is not None:
+        import json
+        (tmp_path / "summary.json").write_text(json.dumps(dict(options=options)))
+
+
+def _stats(sjk):
+    st = {k: dict(full=v, err_jackknife=sjk, err68=1.3 * sjk) for k, v in
+          dict(r1=0.085, r2=0.08, R1=0.85, R2=0.8, M1=0.81, M2=0.71).items()}
+    st["a"] = dict(full=10.0, err_jackknife=0.0, err68=0.0)
+    return st
+
+
+def test_combine_radius_errors_uses_max_and_refuses_on_options_mismatch(tmp_path, capsys):
+    opts = dict(ld_law="power2", fit_l3=["TESS"], baseline_deg=2, ld_prior=("TESS",))
+    _chain(tmp_path, sig_r=1e-4, options=opts)
+    # jackknife error below the MCMC one: the MCMC error is the floor
+    c = pipeline.combine_radius_errors(_stats(1e-5), tmp_path / "chain.npz", options=opts)
+    assert c["combined"] and c["R1"]["sigma_r"] == pytest.approx(c["R1"]["sigma_r_mcmc"])
+    assert c["R1"]["sigma_r_mcmc"] > 5e-5
+    assert c["R1"]["sigma"] == pytest.approx(np.hypot(c["a"] * c["R1"]["sigma_r_mcmc"],
+                                                      0.085 * c["sigma_a_mcmc"]), rel=0.02)
+    # jackknife error above it: the jackknife one
+    c = pipeline.combine_radius_errors(_stats(1e-3), tmp_path / "chain.npz", options=opts)
+    assert c["R1"]["sigma_r"] == pytest.approx(1e-3)
+    assert c["R1"]["sigma"] == pytest.approx(np.hypot(c["a"] * 1e-3, 0.085 * c["sigma_a_mcmc"]), rel=0.02)
+    assert c["R1"]["sigma_68"] > c["R1"]["sigma"]
+    capsys.readouterr()
+    # different run options (free l3 vs fixed): not combined, jackknife-only on the all-data MAP R
+    c = pipeline.combine_radius_errors(_stats(1e-3), tmp_path / "chain.npz",
+                                       options=dict(opts, fit_l3=[]))
+    out = capsys.readouterr().out
+    assert c["combined"] is False and "NOT combined" in out and "fit_l3" in c["options_mismatch"]
+    assert c["R1"]["value"] == 0.85 and c["R1"]["sigma"] == pytest.approx(10.0 * 1e-3)
+    assert c["R1"]["sigma_68"] == pytest.approx(10.0 * 1.3e-3)
+    # a chain without recorded options cannot be matched either
+    (tmp_path / "summary.json").unlink()
+    assert pipeline.combine_radius_errors(_stats(1e-3), tmp_path / "chain.npz",
+                                          options=opts)["combined"] is False
+
+
+def test_attach_sector_headers_ignores_nan_rows():
+    raw = _tess(starts=(95.0,), days=1.0, cad_min=2.0)
+    hdr = pd.DataFrame(dict(sector=[10, 10], exptime_s=[np.nan, 120.0], crowdsap=[0.1, 0.8],
+                            flfrcsap=[0.5, 0.6], file=["a", "b"]))
+    out = pipeline.attach_sector_headers(raw, hdr)
+    assert np.all(out.crowdsap == 0.8) and np.all(out.exptime_s == 120.0)
+    nan_only = hdr.assign(exptime_s=np.nan)
+    assert "crowdsap" in pipeline.attach_sector_headers(raw, nan_only)    # no crash
+
+
+def test_systematics_fits_report_variants():
+    f, p = _crowded_fitter(c10=0.97, c11=0.97)
+    f = pipeline.variant_fitter(f, {"TESS": dict(l3_per_set=False)})
+    p = pipeline.fill_guess(f, {**_guess(), "l3_TESS": 0.0})
+    th = f.initial_vector(p)
+    res = pipeline.systematics_fits(f, th, verbose=False)
+    assert "l3_fixed_0" in res and "ld_fixed" not in res          # LD was fixed in this fitter
+    v = res["l3_fixed_0"]
+    assert set(v["values"]) >= set(pipeline.JACKKNIFE_KEYS)
+    assert v["max_dR_over_R"] == pytest.approx(max(v["dR_over_R"].values()))
+    assert res["max_dR_over_R"] == v["max_dR_over_R"] and res["main"]["R1"] > 0
+    assert f.bands["TESS"].fit_l3                                  # the original is untouched

@@ -88,7 +88,10 @@ Flags beyond the basics (`--no-tess`, `--bands`, `--nsteps`, `--burn`):
 |---|---|
 | `--map-only` | Stop after the best fit, with no uncertainties. Use it to check the plots before the long MCMC |
 | `--fit-ld <bands>` | Free limb darkening for the listed bands (e.g. `TESS`), as Kipping (2013) q1/q2 with one law for both stars |
-| `--fit-l3 <bands>` | Free third light for the listed bands, e.g. crowded TESS apertures, with a Gaussian prior (mean `THIRD_LIGHT`, sigma `THIRD_LIGHT_PRIOR_SIGMA` = 0.05) |
+| `--fit-l3 <bands>` | Free third light for the listed bands with a Gaussian prior (mean `THIRD_LIGHT`, sigma `THIRD_LIGHT_PRIOR_SIGMA` = 0.05), either sign. Default `TESS` (`config.FIT_L3_BANDS`, see "Third light and crowding" below); `--fit-l3` with no bands fixes all |
+| `--ld-i0-min [x]` | Limit the fitted power-2 limb intensity I(0) = h1 − h2 to ≥ x (default x: `LD_I0_MIN` = −0.05). Off by default (`LD_I0_CONSTRAIN`): see "Limb-darkening sanity" below |
+| `--window-inflate <x>` | Eclipse-window half-width in units of (r1 + r2) of projected separation (default `WINDOW_INFLATE` = 2). Widen it for long-cadence FFI data |
+| `--min-side <n>` | Fixed minimum number of out-of-eclipse points on each side of a kept eclipse (default: adaptive, see below) |
 | `--detrend-window <days>` | Width of the TESS detrending window (default `min(1, 0.3 P)`) |
 | `--no-refine-period` | Keep the Gaia period instead of refining it from the photometry |
 | `--ld-law power2\|quad` | Limb-darkening law (default `config.LD_LAW = "power2"`). Power-2 coefficients come from Claret & Southworth (2022, A&A 664, A128; 2023, A&A 674, A63) at each star's Teff and log g; `quad` uses the `config.LIMB_DARKENING` placeholders |
@@ -96,7 +99,7 @@ Flags beyond the basics (`--no-tess`, `--bands`, `--nsteps`, `--burn`):
 | `--teff <K>` | System Teff for the LD tables (default: from Gaia BP-RP via the Mamajek dwarf sequence; the secondary's Teff follows from the fitted surface-brightness ratio) |
 | `--baseline-deg <n>` | Degree of the local baseline fitted to the raw TESS flux around each eclipse (default 2; see below). `0`: fit the detrended flux instead, as before |
 | `--no-j-per-set` | One surface-brightness ratio for all TESS sectors instead of one per sector |
-| `--l3-per-set <bands>` | Third light per data set (TESS: per sector) with a Gaussian prior of width `L3_SET_PRIOR_SIGMA` (0.02) around the band value |
+| `--l3-per-set <bands>` | Third light per data set (TESS: per sector) with a Gaussian prior of width `L3_SET_PRIOR_SIGMA` (0.02) around the band value. Default: TESS for crowded targets (CROWDSAP < 0.9), else none |
 
 TESS is split into one data set per sector (`tess_s<N>`), each with its own
 jitter, and by default its own surface-brightness ratio `J_tess_s<N>` (spots
@@ -108,8 +111,16 @@ evaluation (variable projection), so the eclipse baselines don't depend on
 any detrending. Points outside the windows are not used at all: the model has
 no ellipsoidal, reflection or beaming terms, so they carry no information on
 the radii, and sharing a jitter with the raw in-eclipse points they would
-misweight the eclipses. Eclipses without 10 out-of-eclipse points on both
-sides (cut by data gaps) are dropped and listed. If a sector's windows hold
+misweight the eclipses. Eclipses cut by data gaps are dropped and listed:
+each side needs at least `ECLIPSE_MIN_SIDE_FRACTION` (0.5) of the
+out-of-eclipse points of a complete wing in that sector (about 10 for 2-min
+data; 1 for 30-min FFIs, which a fixed count would have dropped entirely).
+A complete wing is the larger of the most points any event of that type has
+on one side and the number expected from the geometry,
+(inflate − 1.05)(r1 + r2) P √(1 − e²) / (2π(1 ± e sin ω)) / cadence, so a
+sector whose events are all truncated is not mistaken for complete (
+`--min-side` fixes a number instead). With fewer than 3 points in a complete
+wing the fit warns that the baselines are poorly constrained. If a sector's windows hold
 only primaries or only secondaries, the fit warns: its `J_tess_s<N>` then
 rests on one eclipse depth, and with `--l3-per-set` J and l3 of that sector
 are separated only by the l3 prior. `summary.json` lists the primary and
@@ -127,11 +138,58 @@ little: the CM Dra best fit (25 sectors, 75k points, 69 parameters) takes
 
 **Exposure time.** TESS 2-min data are smeared over the 2-min exposure;
 ignoring that makes r1, r2 ~0.05% too large. The model is averaged over each
-exposure: the cadence is the median time step of each sector, and the
+exposure: the cadence from the light-curve header (`TIMEDEL`, else
+`FRAMETIM` x `NUM_FRM`; `tess_io.read_lightcurve` stores it, and for older
+CSVs step 4 reads it from `data/tess_raw/<id>/`), else the median time step
+of each sector, and the
 model uses `EXPOSURE_SUBSAMPLES_PER_120S` = 5 sub-samples per 120 s (9 for
 200 s, 75 for 30-min FFIs) and none for 20-s data or Gaia
 (`EXPOSURE_UNSMEARED_MAX_S`). Only exposures that can overlap an eclipse are
 supersampled, on a fine grid in orbital phase, so it costs little time.
+
+**Third light and crowding.** SPOC's PDCSAP flux has (1 − `CROWDSAP`) of
+the aperture flux subtracted as contamination; an error in that estimate is
+a third light of either sign (negative: over-subtracted), which must not be
+restricted to l3 ≥ 0. Step 4 prints `CROWDSAP` per sector (from the
+light-curve headers), warns below `CROWDSAP_WARN` = 0.9 and then also fits
+l3 per sector (`L3_PER_SET_IF_CROWDED`; the correction differs between
+sectors; `--l3-per-set` with no bands switches it off), and stores
+in `summary.json` (`tess_crowding`) the CROWDSAP per sector, the l3 that
+would appear if the subtracted contamination were not there at all
+(CROWDSAP − 1), the fitted l3 and the contaminating fraction of the
+aperture flux it implies, 1 − CROWDSAP/(1 + l3) (SPOC assumed
+1 − CROWDSAP). TESS l3 is free by default: on
+CM Dra, l3 fixed at 0 gave k = 0.964 (Martin et al. 2024: 0.945) with the
+limb darkening running away to I(0) ≈ −0.35 to fake the missing dilution;
+free, l3 = −0.027 (CROWDSAP 0.97, i.e. about what SPOC subtracted),
+k = 0.9454, the LD back at the tables, and 2 ln L higher by 751.
+
+Per-sector l3 is bounded below by max(CROWDSAP − 1 − 0.05, −0.6) (−0.1
+where CROWDSAP is unknown) rather than a global −0.1, and its prior width
+is max(`L3_SET_PRIOR_SIGMA`, 0.1 (1 − CROWDSAP)): on 2054464556287815168
+sector 81 sat on the old bound at −0.099 with CROWDSAP 0.535. After the MAP,
+a warning (and `l3_physical_check` in `summary.json`, per set) flags any l3
+below CROWDSAP − 1, i.e. a negative implied contamination. If that and the
+limb-darkening warning below occur together, an escalated WARNING says that
+l3 and limb darkening are trading off and the radii are not reliable without
+an external light ratio (`l3_ld_degeneracy_warning`).
+
+**Systematics block.** After the main MAP, step 4 refits (MAP, from the main
+solution) (i) with the TESS l3 fixed at 0 and (ii) with the limb darkening
+fixed at the table values and l3 free, prints r1, r2, k, R1, R2, M1, M2 of
+each beside the main fit, and stores them in `summary.json` under
+`systematics` with the largest |ΔR|/R relative to the main fit. Quote that
+as the model-systematic term alongside the jackknife error (`--no-systematics`
+skips it; a variant with nothing free to fix is skipped).
+
+**Limb-darkening sanity.** `summary.json` (`limb_darkening_fit`) gives each
+star's fitted h1, h2, their offsets from the table values in prior widths
+(`h1_sigma`, `h2_sigma`), I(0) = h1 − h2 and the table's I(0); a WARNING is
+printed (and listed under `warnings`) when an h is more than 3 widths off or
+I(0) < −0.05. A runaway like that means the LD is absorbing something else
+(third light, baselines): investigate rather than clamp. `--ld-i0-min`
+imposes I(0) ≥ −0.05 (a steep one-sided penalty); on CM Dra it moved k only
+from 0.964 to 0.963 and fitted worse, so it is off by default.
 
 **Limb-darkening centres.** The power-2 coefficients are looked up first at
 the log g and J of the starting guess, then again at the MAP solution; if any
@@ -153,18 +211,34 @@ python scripts/06_sector_jackknife.py --id <id> --groups 5  # 5 contiguous group
 ```
 
 It builds the same fitter as step 4 (it accepts all of step 4's flags), fits
-all data, then fits the RVs plus each group of TESS sectors alone
-(least-squares MAP; Gaia photometry only with `--with-gaia-phot`). By default
-the sectors are grouped by observing season (split at gaps longer than
-`JACKKNIFE_GAP_DAYS` = 75 d, roughly TESS years) if that gives 3-8 groups,
-else into `JACKKNIFE_GROUPS` = 4 contiguous groups. It prints a table and
-writes `results/<id>/jackknife.json` with, for r1, r2, k, R1, R2, M1 and M2,
-each group's value, the standard deviation over the groups and the jackknife
-error of the all-data value, sqrt(sum_g w_g (x_g - mean)^2 / (G - 1)) with
-w_g each group's share of the points (sd / sqrt(G) for equal groups). Quote
-the larger of the jackknife and MCMC errors for the radii. The RVs are shared
-by all groups, so the mass scatter only reflects the inclination: the mass
-errors still come from the MCMC.
+all data, splits the TESS sectors into G groups and refits all data except
+one group, for each group in turn (delete-one-group jackknife; least-squares
+MAP; the RVs and the Gaia photometry are in every fit, `--no-gaia-phot`
+drops the latter everywhere). By default the sectors are grouped by
+observing season (split at gaps longer than `JACKKNIFE_GAP_DAYS` = 75 d,
+roughly TESS years) if that gives 3-8 groups, else into `JACKKNIFE_GROUPS` =
+4 contiguous groups. For r1, r2, k, R1, R2, M1, M2 and a it reports
+
+* the jackknife error of the all-data value,
+  σ_jk² = (G − 1)/G Σ_g (θ₋g − θ̄)², θ₋g the fit without group g;
+* `mean_minus_full`, the mean of the replicates minus the all-data value (a
+  shift of several σ_jk means one group pulls the fit), and the jackknife
+  bias estimate `bias_jk` = (G − 1) × that;
+* err68 = t68 · σ_jk, the half-width of a 68% interval with the Student-t
+  factor for G − 1 degrees of freedom (1.32 for G = 3, 1.20 for G = 4).
+  With G groups σ_jk is itself uncertain by ~1/√(2(G − 1)) (50% for G = 3),
+  and the script warns for G ≤ 3.
+
+`--per-group` also fits each group alone and prints that scatter (as many
+fits again). Radii: if `results/<id>/chain.npz` holds a step-4 MCMC, the
+script combines the light-curve and scale errors in quadrature,
+σ_R² = (a · σ_r)² + (r · σ_a,MCMC)², with σ_r = max(σ_r,jk, σ_r,MCMC) (t68 on
+the jackknife part for the 68% value); quote that rather than the larger of
+the two. If the chain's run options (third light, limb darkening, baselines,
+...) differ from the jackknife run's, nothing is combined: the script says so
+and reports the all-data MAP R with errors a · σ_r,jk. Masses come
+from the MCMC alone: the RVs are shared by all groups, so the jackknife says
+nothing about K1 and K2. Output: `results/<id>/jackknife.json`.
 
 Recommended workflow: run with `--map-only` first, inspect
 `light_curves.png`, `eclipse_zoom.png` and `rv_curve.png`, and only then run
@@ -182,7 +256,7 @@ Each system writes to `results/<source_id>/`:
 | `rv_curve.png` | RV curves; Gaia RV label swaps are marked with black x |
 | `corner_absolute.png` | Corner plot of the absolute parameters (full MCMC only) |
 | `fitted_phot_*.csv` | Fitted photometry (TESS: the raw flux in the eclipse windows; trimmed and detrended with `--baseline-deg 0`) with the model, its baseline and the set name, one file per band |
-| `jackknife.json` | From step 6: per-group radii and masses, their scatter and jackknife errors |
+| `jackknife.json` | From step 6: delete-one-group radii and masses, jackknife errors, mean_minus_full, bias_jk, t68, and the radius errors combined with the MCMC |
 
 With `--map-only` the chain file holds only the best-fit vector, and there is no corner plot.
 
@@ -233,10 +307,11 @@ cross-check of a few systems against JKTEBOP would make a good thesis section.
 3. **Limb darkening.** For near-total eclipses of similar stars, LD, k and l3
    are degenerate: free LD goes unphysical. The power-2 tables
    (`ebfit/ld.py`) give priors; check the fitted h1, h2 against them.
-4. **Third light.** TESS pixels are 21″; check neighbours (03 warns you) and fit
-   or fix `THIRD_LIGHT`. A fitted l3 has a Gaussian prior of width
-   `THIRD_LIGHT_PRIOR_SIGMA` (0.05: PDCSAP is already crowding-corrected);
-   widen it only for a known, uncorrected contaminant.
+4. **Third light.** TESS pixels are 21″; check neighbours (03 warns you).
+   TESS l3 is fitted by default with a Gaussian prior of width
+   `THIRD_LIGHT_PRIOR_SIGMA` (0.05) around 0, either sign: PDCSAP is
+   crowding-corrected, but the correction can be off by about 1 − CROWDSAP.
+   Widen it only for a known, uncorrected contaminant.
 5. **Time systems.** Gaia epochs are BJD(TCB) − 2455197.5 (VERIFY for DR4), TESS
    is BJD(TDB) − 2457000. Everything is converted to BTJD; the TCB/TDB
    difference (~tens of seconds) is negligible here.

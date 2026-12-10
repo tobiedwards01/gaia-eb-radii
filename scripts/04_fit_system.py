@@ -22,7 +22,8 @@ from ebfit import ld, pipeline, tess_io  # noqa: E402
 
 DETREND_INFLATE = 2.5   # TESS out-of-eclipse = beyond 2.5 x (r1 + r2) of conjunction
 TRIM_INFLATE = 2.0      # keep all points within 2 x (r1 + r2) of conjunction; this is
-                        # also the eclipse-window size for the local baselines
+                        # also the default eclipse-window size for the local baselines
+                        # (config.WINDOW_INFLATE, --window-inflate)
 
 
 def make_parser():
@@ -34,7 +35,10 @@ def make_parser():
     ap.add_argument("--burn", type=int, default=config.MCMC["burn"])
     ap.add_argument("--detrend-window", type=float, default=None,
                     help="days (default: min(1, 0.3 P), since spots rotate with the orbit)")
-    ap.add_argument("--fit-l3", nargs="*", default=[], help="bands with free third light, e.g. TESS")
+    ap.add_argument("--fit-l3", nargs="*", default=list(config.FIT_L3_BANDS),
+                    help="bands with free third light (Gaussian prior, config.THIRD_LIGHT_PRIOR_SIGMA); "
+                         f"default {' '.join(config.FIT_L3_BANDS) or 'none'} (config.FIT_L3_BANDS); "
+                         "give the flag with no bands to fix all")
     ap.add_argument("--fit-ld", nargs="*", default=[],
                     help="bands with free limb darkening (one law for both stars), e.g. TESS")
     ap.add_argument("--map-only", action="store_true",
@@ -51,14 +55,44 @@ def make_parser():
                     help="system Teff [K] for the LD tables (default: from Gaia BP-RP)")
     ap.add_argument("--no-j-per-set", action="store_true",
                     help="one surface-brightness ratio per band instead of per TESS sector")
-    ap.add_argument("--l3-per-set", nargs="*", default=list(config.L3_PER_SET_BANDS),
+    ap.add_argument("--l3-per-set", nargs="*", default=None,
                     help="bands with third light per data set (TESS: per sector), Gaussian "
-                         "prior of width config.L3_SET_PRIOR_SIGMA around the band value")
+                         "prior of width config.L3_SET_PRIOR_SIGMA around the band value "
+                         "(default: config.L3_PER_SET_BANDS, plus TESS when any sector has "
+                         "CROWDSAP < config.CROWDSAP_WARN and config.L3_PER_SET_IF_CROWDED; "
+                         "give the flag with no bands for none)")
+    ap.add_argument("--ld-i0-min", type=float, nargs="?", const=config.LD_I0_MIN,
+                    default=config.LD_I0_MIN if config.LD_I0_CONSTRAIN else None,
+                    help="limit the fitted power-2 limb intensity I(0) = h1 - h2 to >= this "
+                         f"(default if given without a value: config.LD_I0_MIN = {config.LD_I0_MIN}); "
+                         "off by default, see config.LD_I0_CONSTRAIN")
+    ap.add_argument("--window-inflate", type=float, default=config.WINDOW_INFLATE,
+                    help="eclipse-window half-width in units of (r1 + r2) of projected separation "
+                         "(widen for long-cadence FFI data)")
+    ap.add_argument("--min-side", type=int, default=None,
+                    help="fixed minimum of out-of-eclipse points on each side of a kept eclipse "
+                         "(default: adaptive, config.ECLIPSE_MIN_SIDE_FRACTION of a complete wing)")
     ap.add_argument("--baseline-deg", type=int, default=config.BASELINE_DEG,
                     help="degree of the per-eclipse baseline polynomial fitted (by linear least "
                          "squares) to the raw TESS flux around each eclipse; 0: fit the "
                          "detrended flux instead (the old way)")
+    ap.add_argument("--no-systematics", action="store_true",
+                    help="skip the systematics block (MAP refits with TESS l3 fixed at 0, and with "
+                         "LD fixed at the table values; summary.json 'systematics')")
     return ap
+
+
+def default_l3_per_set(crowding):
+    """Bands with third light per data set by default: config.L3_PER_SET_BANDS,
+    plus TESS when any sector's CROWDSAP < config.CROWDSAP_WARN (and
+    config.L3_PER_SET_IF_CROWDED). crowding: pipeline.crowding_summary."""
+    bands = list(config.L3_PER_SET_BANDS)
+    cmin = np.nanmin([c["crowdsap"] for c in crowding.values()] or [np.nan]) if crowding else np.nan
+    if config.L3_PER_SET_IF_CROWDED and cmin < config.CROWDSAP_WARN and "TESS" not in bands:
+        bands.append("TESS")
+        print(f"  crowded (CROWDSAP down to {cmin:.3f}): TESS third light per sector "
+              "(config.L3_PER_SET_IF_CROWDED; --l3-per-set with no bands to switch off)")
+    return bands
 
 
 def prepare(args):
@@ -81,13 +115,25 @@ def prepare(args):
     rv = pd.read_csv(rv_path) if rv_path.exists() else None
     tess_path = config.EPOCHS / f"{sid}_tess.csv"
     use_tess = tess_path.exists() and not args.no_tess
-    if use_tess:   # exposure time per sector (median time step) for the model smearing
-        phot["tess"] = pipeline.add_exposure_times(pd.read_csv(tess_path))
+    crowding = {}
+    if use_tess:   # exposure time per sector for the model smearing: from the light-curve
+                   # headers (TIMEDEL) where known, else the median time step; crowding metrics
+        df = pd.read_csv(tess_path)
+        raw_dir = config.DATA / "tess_raw" / str(sid)
+        have = "exptime_s" in df and np.isfinite(df.exptime_s).all() and "crowdsap" in df
+        if not have and raw_dir.exists():   # CSVs written before the header columns existed
+            df = pipeline.attach_sector_headers(df, tess_io.sector_headers(raw_dir))
+        from_hdr = int(np.isfinite(df.exptime_s).sum()) if "exptime_s" in df else 0
+        phot["tess"] = pipeline.add_exposure_times(df)
         cad = phot["tess"].groupby("sector").exptime_s.first() if "sector" in phot["tess"] else \
             phot["tess"].exptime_s.iloc[:1]
         print("  TESS exposure times [s] per sector: " + ", ".join(
             f"{v:.0f}" for v in sorted(set(np.round(cad.dropna().to_numpy())))) +
-            " (model averaged over the exposure, see config.EXPOSURE_*)")
+            f" ({'from the FITS headers' if from_hdr == len(df) else 'median time step' if not from_hdr else 'headers / median time step'}; "
+            "model averaged over the exposure, see config.EXPOSURE_*)")
+        crowding = pipeline.crowding_summary(phot["tess"], warn_below=config.CROWDSAP_WARN)
+    if args.l3_per_set is None:   # default: per-sector TESS l3 for crowded targets
+        args.l3_per_set = default_l3_per_set(crowding)
 
     # ------------------------------------------------------------------ priors
     priors = {}
@@ -167,8 +213,10 @@ def prepare(args):
         --baseline-deg 0 (then detrended and trimmed). Fitter and starting dict."""
         if windowed:   # no detrending needed: out-of-window points are not fitted
             frames = pipeline.trim_photometry({k: v for k, v in phot.items() if k != "tess"},
-                                              g_mask, inflate=TRIM_INFLATE)
-            sets, drop = pipeline.eclipse_window_sets(raw_tess, g_mask, inflate=TRIM_INFLATE)
+                                              g_mask, inflate=args.window_inflate)
+            sets, drop = pipeline.eclipse_window_sets(raw_tess, g_mask, inflate=args.window_inflate,
+                                                      min_side=args.min_side,
+                                                      min_side_fraction=config.ECLIPSE_MIN_SIDE_FRACTION)
             dropped[:] = drop
             window_counts.clear()
             window_counts.update(pipeline.window_type_counts(sets))
@@ -190,7 +238,8 @@ def prepare(args):
             return 0, 0
         t = raw_tess.time_btjd.to_numpy()
         return (0 if windowed else pipeline.eclipse_mask_check(t, p_fit, g_mask, DETREND_INFLATE),
-                pipeline.eclipse_mask_check(t, p_fit, g_mask, TRIM_INFLATE))
+                pipeline.eclipse_mask_check(t, p_fit, g_mask,
+                                            args.window_inflate if windowed else TRIM_INFLATE))
 
     g_mask = guess
     if use_tess:   # better shape parameters from the detrended light curve
@@ -224,7 +273,8 @@ def prepare(args):
             o = band_opts.setdefault(b, {})
             o.update(ld_law="power2", ld1=coeffs[b][0], ld2=coeffs[b][1])
             if b in args.ld_prior:
-                o.update(fit_ld="per_star", ld_prior_sigma=tuple(config.LD_PRIOR_SIGMA))
+                o.update(fit_ld="per_star", ld_prior_sigma=tuple(config.LD_PRIOR_SIGMA),
+                         ld_i0_min=args.ld_i0_min)
         extra["limb_darkening"] = dict(initial=info)
     elif args.ld_prior:
         print("  NOTE: theoretical LD priors exist for the power-2 law only; --ld-prior ignored "
@@ -255,7 +305,29 @@ def prepare(args):
                                  for s, k, t, a, b in dropped]
     if windowed:
         extra["eclipse_windows"] = dict(window_counts)
+    pm = fitter.unpack(theta_map)
+    if use_tess:   # l3 below CROWDSAP - 1 = negative implied contamination; with the LD warning
+                   # it means l3 and limb darkening trade off
+        l3c = pipeline.l3_physical_check(fitter, pm)
+        extra["l3_physical_check"] = l3c
+        extra["l3_ld_degeneracy_warning"] = pipeline.l3_ld_escalation(
+            l3c, pipeline.ld_summary(fitter, pm, verbose=False))
+    if crowding:
+        l3s = {n: float(v) for n, v in pm.items() if n.startswith("l3_") and "tess" in n.lower()}
+        if l3s:
+            implied = np.nanmedian([c["l3_if_no_contaminant"] for c in crowding.values()])
+            print("  TESS third light at the MAP: " + ", ".join(f"{n} {v:+.4f}" for n, v in l3s.items())
+                  + f" (if SPOC's subtracted contamination were not there at all: {implied:+.4f}; "
+                  "negative: SPOC over-subtracted)")
+            for sec, c in crowding.items():
+                l3v = l3s.get(f"l3_tess_s{sec}", l3s.get("l3_TESS"))
+                if l3v is not None and np.isfinite(c["crowdsap"]):
+                    c["l3_map"] = l3v
+                    c["contamination_implied"] = float(pipeline.contamination_fraction(c["crowdsap"], l3v))
+        extra["tess_crowding"] = dict(per_sector=crowding, l3_map=l3s)
     extra["options"] = dict(ld_law=args.ld_law, ld_prior=args.ld_prior, baseline_deg=args.baseline_deg,
+                            ld_i0_min=args.ld_i0_min, window_inflate=args.window_inflate,
+                            min_side=args.min_side,
                             j_per_set=not args.no_j_per_set, l3_per_set=args.l3_per_set,
                             fit_l3=args.fit_l3, fit_ld=args.fit_ld,
                             marginalise_baselines_mcmc=bool(windowed and config.MARGINALISE_BASELINES_MCMC))
@@ -269,6 +341,9 @@ def main():
     if args.map_only:
         args.nsteps = 0
     fitter, out = ctx["fitter"], ctx["out"]
+    if not args.no_systematics:
+        print("\nSystematics block:")
+        ctx["extra"]["systematics"] = pipeline.systematics_fits(fitter, ctx["theta_map"])
     summary = pipeline.run(fitter, ctx["guess"], out,
                            dict(nsteps=args.nsteps, burn=args.burn, thin=config.MCMC["thin"],
                                 nwalkers=config.MCMC["nwalkers"]),

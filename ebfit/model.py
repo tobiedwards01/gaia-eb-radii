@@ -233,6 +233,11 @@ def eclipse_losses_integrated(t, texp, nsub, P, t0, e, omega, inc, r1, r2, ld1=(
         j = np.arange(grp.size) - np.repeat(np.cumsum(n) - n, n)
         ts = t[i][grp] + texp[i][grp] * ((j + 0.5) / n[grp] - 0.5)
         if grid_dt and grid_dt > 0:
+            # ASSUMES STRICT PERIODICITY: the losses are taken as a function of
+            # orbital phase alone, which holds for this fixed Keplerian orbit but
+            # not with apsidal motion (omega changing in time) or light-travel-time
+            # effects (a third body). Adding either to the model means dropping
+            # the phase grid (grid_dt=0) or building one per epoch.
             nb = int(np.ceil(P / grid_dt))
             x = (((ts - t0) / P) % 1.0) * nb
             k = np.minimum(np.floor(x).astype(np.int64), nb - 1)

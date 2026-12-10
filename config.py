@@ -78,6 +78,17 @@ LD_PRIOR_BANDS = ("TESS",)
 # dwarfs) and the offsets of tabulated from empirical values (Maxted 2018, 2023).
 LD_PRIOR_SIGMA = (0.02, 0.05)
 LD_REFRESH_SIGMA = 0.25
+# Limb intensity I(0) = h1 - h2 of the fitted power-2 laws. summary.json
+# (limb_darkening_fit) and the log WARN when a fitted h is > 3 prior widths
+# from its table value or I(0) < LD_I0_MIN. With LD_I0_CONSTRAIN (or the
+# driver flag --ld-i0-min) I(0) >= LD_I0_MIN is also imposed (a steep
+# one-sided penalty, fit.LD_I0_WALL). Off by default: on CM Dra the LD ran
+# away (I(0) ~ -0.35) because it was absorbing a wrong third light, and the
+# limit alone neither moved k (0.964 -> 0.963, literature 0.945) nor fitted
+# better (2 ln L lower by 214); freeing l3 fixed both. A runaway LD is a
+# symptom to investigate, not something to clamp.
+LD_I0_MIN = -0.05
+LD_I0_CONSTRAIN = False
 # Quadratic limb darkening (u1, u2) per band for (primary, secondary), used
 # with LD_LAW = "quad" (and for the random-search starting guesses).
 # PLACEHOLDERS: no quadratic tables are bundled.
@@ -100,6 +111,26 @@ L3_SET_PRIOR_SIGMA = 0.02
 # no out-of-eclipse variation, so points outside them carry no radius
 # information).
 BASELINE_DEG = 2
+# Eclipse windows: all points within WINDOW_INFLATE x (r1 + r2) of
+# conjunction (projected separation; --window-inflate). An eclipse is kept
+# only with >= ECLIPSE_MIN_SIDE_FRACTION of a complete wing's out-of-eclipse
+# points on each side (adapts to the cadence: ~10 points for 2-min data on
+# CM Dra, 1 for 30-min FFIs; --min-side N fixes N instead). On CM Dra,
+# baseline degree 1 vs 2 and windows 1.5-2x wider moved k by < 0.0013 and
+# r1 + r2 by < 0.04%, and degree 2 fits far better (2 ln L higher by ~6000
+# for 792 windows), so these defaults stay.
+WINDOW_INFLATE = 2.0
+ECLIPSE_MIN_SIDE_FRACTION = 0.5
+# TESS crowding: SPOC subtracts (1 - CROWDSAP) of the aperture flux from
+# PDCSAP as contamination; errors in that act as third light of either sign.
+# A WARNING is printed (and CROWDSAP stored in summary.json, tess_crowding)
+# when any sector has CROWDSAP below this.
+CROWDSAP_WARN = 0.9
+# ... and for such crowded targets fit TESS third light per sector (unless
+# --l3-per-set is given): SPOC's contamination estimate differs from sector to
+# sector. On 2054464556287815168 (CROWDSAP 0.53-0.63) per-sector l3 (-0.015 to
+# -0.099) raised 2 ln L by ~10800 for 6 more parameters over one band l3.
+L3_PER_SET_IF_CROWDED = True
 # The MCMC samples the posterior marginalised over those baseline
 # coefficients (exact Gaussian integral, flat priors); the MAP fit profiles them.
 MARGINALISE_BASELINES_MCMC = True
@@ -116,9 +147,20 @@ EXPOSURE_UNSMEARED_MAX_S = 20.0
 JACKKNIFE_GAP_DAYS = 75.0
 JACKKNIFE_GROUPS = 4
 # Bands freed with --fit-l3 get a Gaussian prior on l3: mean THIRD_LIGHT[band],
-# this sigma (hard bounds fit.L3_RANGE). PDCSAP is crowding-corrected, so l3 ~ 0;
-# widen this only for a known, uncorrected contaminant.
+# this sigma (hard bounds fit.L3_RANGE). PDCSAP is crowding-corrected, so l3 ~ 0
+# on average, but SPOC's correction removes (1 - CROWDSAP) of the aperture flux
+# and its errors leave an l3 of either sign: negative = over-subtracted. Widen
+# the prior only for a known, uncorrected contaminant.
 THIRD_LIGHT_PRIOR_SIGMA = 0.05
+# Bands whose third light is fitted by default (--fit-l3 overrides; give
+# --fit-l3 with no bands to fix all at THIRD_LIGHT). TESS by default: fixing l3
+# = 0 is a strong hidden prior. On CM Dra the free fit gives l3 = -0.027
+# (CROWDSAP 0.97: about the 3% SPOC subtracted), 2 ln L higher by 751, k =
+# 0.9454 (Martin et al. 2024: 0.9450; 0.9642 with l3 = 0) and power-2 LD back
+# at the table values (with l3 = 0 the LD ran away to I(0) ~ -0.35 to fake
+# the dilution); likewise 1865220153958197504 (l3 = -0.064, CROWDSAP 0.95, 2 ln
+# L +990). Where l3 is not needed it stays near 0 (two targets: -0.006).
+FIT_L3_BANDS = ("TESS",)
 # Model outlying epoch RVs (free fraction f_out_rv, see ebfit/fit.py) instead
 # of letting a few wild Gaia RVs inflate the RV jitter and so K1, K2 errors.
 RV_OUTLIERS = True

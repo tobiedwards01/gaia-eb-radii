@@ -1,4 +1,4 @@
-"""Realistic radius errors from the scatter between groups of TESS sectors.
+"""Realistic radius errors from a delete-one-group jackknife over TESS sectors.
 
     python scripts/06_sector_jackknife.py --id 1234567890123
     python scripts/06_sector_jackknife.py --id 1234567890123 --groups 5
@@ -7,21 +7,36 @@ The MCMC errors of step 4 are formal ones: with tens of thousands of TESS
 points they come out far too small, since spots, detrending and limb-darkening
 errors are not white noise. This script builds exactly the same fitter as
 04_fit_system.py (same data, eclipse windows, priors and options: every flag
-of step 4 is accepted), fits all data (MAP), then splits the TESS sectors
-into contiguous groups and fits the RVs plus each group's TESS data alone
-(least-squares MAP; the Gaia photometry is left out unless --with-gaia-phot).
+of step 4 is accepted), fits all data (MAP), splits the TESS sectors into G
+contiguous groups, and refits (least-squares MAP) all data except one group,
+for each group in turn. The RVs and the Gaia photometry are in every fit
+(--no-gaia-phot drops the Gaia photometry from all fits, the reference
+included).
 
 Groups: by observing season (sectors split at gaps longer than
 config.JACKKNIFE_GAP_DAYS, roughly TESS years) if that gives 3-8 groups,
 else config.JACKKNIFE_GROUPS (4) contiguous groups; --groups N forces N.
 
-For r1, r2, k, R1, R2, M1, M2 it reports the standard deviation over the
-groups (the error of one group's fit) and the jackknife error of the
-all-data value, sqrt(sum_g w_g (x_g - xbar)^2 / (G - 1)) with w_g the
-group's share of the TESS points (sd / sqrt(G) for equal groups). Quote the
-larger of that and the MCMC error. The RVs are common to all groups, so the
-mass scatter only reflects the inclination; the RV part of the mass errors
-comes from the MCMC.
+For r1, r2, k, R1, R2, M1, M2 (and a) it reports the delete-one-group
+jackknife error of the all-data value,
+
+    sigma_jk^2 = (G - 1) / G * sum_g (theta_(-g) - mean)^2,
+
+and the mean of the replicates minus the all-data value (mean_minus_full: much
+larger than sigma_jk means one group pulls the fit; bias_jk = (G - 1) x that is
+the jackknife bias estimate). With G groups sigma_jk is
+itself uncertain by ~1/sqrt(2 (G - 1)) (50% for G = 3), so a 68% interval
+uses the Student-t factor t68(G - 1) (1.32 for G = 3, 1.20 for G = 4):
+err68 = t68 x sigma_jk. --per-group also fits each group alone (as many
+fits again) and prints that scatter as a diagnostic.
+
+Radii: if results/<id>/chain.npz is an MCMC run of step 4 with the same run
+options, the errors are combined in quadrature, sigma_R^2 = (a sigma_r)^2 +
+(r sigma_a,MCMC)^2 (light curve and scale), with sigma_r = max(sigma_r,jk,
+sigma_r,MCMC) and t68 applied to the jackknife part for the 68% value. If the
+chain's options differ (third light, limb darkening, baselines, ...) nothing is
+combined: the all-data MAP R is reported with errors a sigma_r,jk. Masses come from the MCMC alone: the RVs are shared by all groups,
+so the jackknife says nothing about K1, K2.
 
 Writes results/<id>/jackknife.json.
 """
@@ -49,16 +64,21 @@ def _step4():
 def table(res):
     """Printable table of the jackknife result."""
     keys = [k for k in pipeline.JACKKNIFE_KEYS if k in res["stats"]]
-    lines = ["  group  sectors" + " " * 22 + "".join(f"{k:>11s}" for k in keys)]
+    lines = ["  without  sectors" + " " * 20 + "".join(f"{k:>11s}" for k in keys)]
     for g in res["groups"]:
         secs = ",".join(map(str, g["sectors"]))
-        secs = secs if len(secs) <= 28 else secs[:25] + "..."
-        lines.append(f"  {g['group']:5d}  {secs:28s} " + "".join(f"{g['values'][k]:11.5f}" for k in keys))
-    lines.append(f"  {'all':5s}  {'(all-data MAP)':28s} " + "".join(f"{res['full'][k]:11.5f}" for k in keys))
-    for lab, s in (("sd", "sd"), ("jackknife err", "err_jackknife")):
-        lines.append(f"  {lab:35s}" + "".join(f"{res['stats'][k][s]:11.5f}" for k in keys))
-    lines.append(f"  {'jackknife err [%]':35s}" + "".join(
-        f"{100 * res['stats'][k]['err_jackknife'] / abs(res['full'][k]):11.3f}" for k in keys))
+        secs = secs if len(secs) <= 26 else secs[:23] + "..."
+        lines.append(f"  group {g['group']:2d} {secs:26s} " + "".join(f"{g['values'][k]:11.5f}" for k in keys))
+    lines.append(f"  {'all data (MAP)':36s}" + "".join(f"{res['full'][k]:11.5f}" for k in keys))
+    st = res["stats"]
+    for lab, s in (("mean - all", "mean_minus_full"), ("bias_jk (G-1)(mean-all)", "bias_jk"),
+                   ("jackknife err", "err_jackknife"), ("err68 (x t68)", "err68")):
+        lines.append(f"  {lab:36s}" + "".join(f"{st[k][s]:11.5f}" for k in keys))
+    lines.append(f"  {'jackknife err [%]':36s}" + "".join(
+        f"{100 * st[k]['err_jackknife'] / abs(res['full'][k]):11.3f}" for k in keys))
+    if any("sd_groups_alone" in st[k] for k in keys):
+        lines.append(f"  {'sd of groups alone':36s}" + "".join(
+            f"{st[k].get('sd_groups_alone', np.nan):11.5f}" for k in keys))
     return "\n".join(lines)
 
 
@@ -69,8 +89,10 @@ def main():
     ap.add_argument("--groups", type=int, default=None,
                     help="number of contiguous sector groups (default: by observing season, else "
                          f"{config.JACKKNIFE_GROUPS})")
-    ap.add_argument("--with-gaia-phot", action="store_true",
-                    help="keep the Gaia photometry in every group's fit")
+    ap.add_argument("--no-gaia-phot", action="store_true",
+                    help="leave the Gaia photometry out of every fit (the reference included)")
+    ap.add_argument("--per-group", action="store_true",
+                    help="also fit each group alone and print that scatter (twice the fits)")
     args = ap.parse_args()
     if args.no_tess:
         sys.exit("The jackknife splits the TESS data: drop --no-tess.")
@@ -83,14 +105,40 @@ def main():
     times = {pipeline.set_sector(s.name): (float(s.t.min()), float(s.t.max())) for s in tess}
     groups, rule = pipeline.sector_groups(times, args.groups, gap_days=config.JACKKNIFE_GAP_DAYS,
                                           default_groups=config.JACKKNIFE_GROUPS)
-    print(f"\nJackknife over {len(groups)} groups of TESS sectors ({rule}):")
-    if len(groups) < 3:
-        print("  WARNING: fewer than 3 groups: the scatter is a very rough error estimate.")
+    G = len(groups)
+    print(f"\nDelete-one-group jackknife over {G} groups of TESS sectors ({rule}):")
+    if G <= 3:
+        print(f"  WARNING: only {G} groups: the jackknife error is itself uncertain by "
+              f"~{100 / np.sqrt(2 * max(G - 1, 1)):.0f}% (1/sqrt(2 (G - 1))); the 68% interval "
+              "uses the Student-t factor (err68). Use --groups 4-6 if the sectors allow.")
     res = pipeline.jackknife_fit(fitter, theta, groups, band="TESS",
-                                 keep_other_phot=args.with_gaia_phot)
-    res.update(rule=rule, with_gaia_phot=bool(args.with_gaia_phot), options=ctx["extra"].get("options"))
+                                 keep_other_phot=not args.no_gaia_phot, per_group=args.per_group)
+    res.update(rule=rule, gaia_phot=not args.no_gaia_phot, options=ctx["extra"].get("options"))
     print("\n" + table(res))
     out = ctx["out"]
+    comb = pipeline.combine_radius_errors(res["stats"], out / "chain.npz",
+                                          options=ctx["extra"].get("options"))
+    if comb is None:
+        print("\nNo MCMC chain in results/<id>/chain.npz (run step 4 without --map-only): quote "
+              "sigma_R^2 = (a sigma_r)^2 + (r sigma_a,MCMC)^2 once it exists, sigma_r = "
+              "max(sigma_r,jk, sigma_r,MCMC); masses from the MCMC.")
+    elif not comb["combined"]:
+        res["combined"] = comb
+        print(f"\nJackknife-only radii (a = {comb['a']:.4f} Rsun; chain options differ, see above):")
+        for i in (1, 2):
+            R = comb[f"R{i}"]
+            print(f"  R{i} = {R['value']:.4f} +/- {R['sigma']:.4f} (68%: +/- {R['sigma_68']:.4f}) Rsun")
+    else:
+        res["combined"] = comb
+        print(f"\nCombined with the MCMC ({comb['chain']}; a = {comb['a']:.4f} +/- "
+              f"{comb['sigma_a_mcmc']:.4f} Rsun):")
+        for i in (1, 2):
+            R, M = comb[f"R{i}"], comb[f"M{i}"]
+            print(f"  R{i} = {R['value']:.4f} +/- {R['sigma']:.4f} (68%: +/- {R['sigma_68']:.4f}; "
+                  f"light curve part {R['from_light_curve']:.4f} (jackknife {R['from_jackknife']:.4f}, "
+                  f"MCMC floor {comb['a'] * R['sigma_r_mcmc']:.4f}), scale part {R['from_a']:.4f}, "
+                  f"MCMC alone {R['sigma_mcmc']:.4f}) Rsun")
+            print(f"  M{i} = {M['value']:.4f} +/- {M['sigma']:.4f} Msun (MCMC)")
     out.mkdir(parents=True, exist_ok=True)
     (out / "jackknife.json").write_text(json.dumps(res, indent=2, default=_jsonable))
     print(f"\nWritten {out / 'jackknife.json'}")
