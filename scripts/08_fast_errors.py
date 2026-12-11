@@ -45,8 +45,15 @@ def _below_normal_priority():
     """Keep the machine responsive (Windows only; no-op elsewhere)."""
     if sys.platform == "win32":
         import ctypes
-        k = ctypes.windll.kernel32
-        k.SetPriorityClass(k.GetCurrentProcess(), 0x00004000)   # BELOW_NORMAL_PRIORITY_CLASS
+        from ctypes import wintypes
+        k = ctypes.WinDLL("kernel32")
+        # explicit types: with ctypes' default int the 64-bit pseudo-handle of
+        # GetCurrentProcess() is truncated and the call fails silently
+        k.GetCurrentProcess.restype = wintypes.HANDLE
+        k.SetPriorityClass.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+        k.SetPriorityClass.restype = wintypes.BOOL
+        if not k.SetPriorityClass(k.GetCurrentProcess(), 0x00004000):   # BELOW_NORMAL_PRIORITY_CLASS
+            print("  WARNING: could not lower the process priority", flush=True)
 
 
 _F = None
@@ -145,7 +152,13 @@ def main():
     rng = np.random.default_rng(1)
     flat = rng.multivariate_normal(theta, C, size=args.nsamples)
     der = fit.derived_samples(fitter, flat)
-    fast = fit.summarise({k: der[k] for k in KEYS if k in der})
+    der["k"], der["rsum"] = flat[:, fitter.idx["k"]], flat[:, fitter.idx["rsum"]]
+    tess = [s for s in fitter.phot if s.band == "TESS"]
+    if tess:   # TESS light ratio as the light-ratio prior defines it: mean of -2.5 log10(J_set k^2)
+        jn = list(dict.fromkeys(f"J_{s.name}" if f"J_{s.name}" in fitter.idx else "J_TESS" for s in tess))
+        dm = np.mean([-2.5 * np.log10(flat[:, fitter.idx[n]] * der["k"] ** 2) for n in jn], axis=0)
+        der["dm_TESS"], der["L2_L1_TESS"] = dm, 10 ** (-0.4 * dm)
+    fast = fit.summarise({k: der[k] for k in (*KEYS, "k", "rsum", "dm_TESS", "L2_L1_TESS") if k in der})
 
     out = ctx["out"]
     mcmc = None
@@ -157,9 +170,7 @@ def main():
     print(f"\nFast (Laplace) errors, {t_map + t_h:.0f} s in all (MAP {t_map:.0f} s, Hessian {t_h:.0f} s):")
     print(f"  {'':8s} {'value':>10s} {'fast err':>10s}" + (f" {'MCMC value':>11s} {'MCMC err':>10s} {'ratio':>6s}" if mcmc else ""))
     rows = {}
-    for k in KEYS:
-        if k not in fast:
-            continue
+    for k in fast:
         d = fast[k]
         e = 0.5 * (d["err_minus"] + d["err_plus"])
         line = f"  {k:8s} {d['value']:10.5g} {e:10.3g}"
@@ -171,10 +182,14 @@ def main():
             row.update(mcmc_value=m["value"], mcmc_err=em, ratio=e / em)
         rows[k] = row
         print(line)
+    out.mkdir(parents=True, exist_ok=True)
     (out / "fast_errors.json").write_text(json.dumps(dict(
         method="Laplace (finite-difference Hessian at the MAP, baselines marginalised)",
         seconds=dict(map=t_map, hessian=t_h), derived=rows,
-        fitted_sigma=dict(zip(fitter.names, map(float, sig)))), indent=1))
+        fitted=dict(zip(fitter.names, map(float, theta))),
+        fitted_sigma=dict(zip(fitter.names, map(float, sig))),
+        options=ctx["extra"].get("options"), light_ratio=ctx["extra"].get("light_ratio"),
+        red_noise=ctx["extra"].get("red_noise")), indent=1, default=_jsonable))
     print(f"Written {out / 'fast_errors.json'}")
     np.savez_compressed(out / "fast_errors_hessian.npz", hessian=H, theta=theta, names=np.array(fitter.names))
 
@@ -213,6 +228,14 @@ def main():
             fix_params=args.fix_params, n_fixed=int(fixed.sum()), derived=rows_c,
             free_sigma_ratio=dict(zip(names_free, map(float, rs)))), indent=1))
         print(f"Written {out / 'fast_errors_fixed.json'}")
+
+
+def _jsonable(x):
+    if isinstance(x, np.generic):
+        return x.item()
+    if isinstance(x, np.ndarray):
+        return x.tolist()
+    raise TypeError(type(x))
 
 
 if __name__ == "__main__":

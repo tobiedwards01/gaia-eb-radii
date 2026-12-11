@@ -408,7 +408,7 @@ def test_jackknife_fit_on_synthetic_sectors(tmp_path):
     # leave-one-out replicates scatter ~(G-1) times less than single groups; the
     # jackknife error is close to the naive sd(alone)/sqrt(G)
     assert st["err_jackknife"] == pytest.approx(st["sd_groups_alone"] / 2, rel=0.5)
-    assert set(res["stats"]) == set(pipeline.JACKKNIFE_KEYS) | {"a"}
+    assert set(res["stats"]) == set(pipeline.JACKKNIFE_KEYS) | {"a", "dm_TESS"}
     assert res["full"]["r1"] == pytest.approx(f.orbit(f.unpack(th))[3])
     # the subset fitter keeps the settings: one set left -> J_TESS from that set's J
     sub = pipeline.subset_fitter(f, ["tess_s11"])

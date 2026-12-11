@@ -1291,9 +1291,12 @@ def photometry_summary(fitter, p):
         rows[s.name] = dict(
             band=s.band, n=int(len(s.t)),
             n_windows=int(np.unique(s.win[s.win >= 0]).size) if s.windowed else 0,
-            rms_ppt=float(1e3 * np.std(r)), jitter_ppt=float(1e3 * np.exp(p[f"lnjit_{s.name}"])),
+            rms_ppt=float(1e3 * np.std(r)),
+            jitter_ppt=float(1e3 * (np.exp(p[f"lnjit_{s.name}"]) if s.fit_jitter else s.jitter_frozen)),
             J=float(fitter.surface_brightness_ratio(p, s)), l3=float(fitter.third_light(p, s)),
             norm=float(fitter.norm(p, s)), exptime_s=float(86400 * s.texp), nsub=int(s.nsub))
+        if not s.fit_jitter:        # red-noise inflated errors, jitter frozen at its white MAP value
+            rows[s.name].update(red_noise_beta=float(s.beta), jitter_frozen=True)
     if len(rows) > 1:
         print("  set              N  windows  rms[ppt]  jit[ppt]     J       l3")
         for n, d in rows.items():
@@ -1518,6 +1521,9 @@ def _jk_values(f: fit.EBFitter, p: dict):
     out = {k: float(np.ravel(d[k])[0]) for k in JACKKNIFE_KEYS if k in d}
     out["k"] = float(p["k"])
     out["a"] = float(np.ravel(d["a"])[0])
+    if any(s.band == "TESS" for s in f.phot):   # TESS light ratio, as in lightratio.fitted_dm
+        from .lightratio import fitted_dm
+        out["dm_TESS"] = fitted_dm(f, p, "TESS")[0]
     return out
 
 
@@ -1576,7 +1582,8 @@ def jackknife_fit(fitter: fit.EBFitter, theta_full, groups, band="TESS", keep_ot
                 print(f"     group {i + 1} alone: " + ", ".join(f"{k} {v[k]:.5f}" for k in JACKKNIFE_KEYS))
     stats = {}
     if rows:
-        for k in (*JACKKNIFE_KEYS, "a"):
+        extra_keys = ("dm_TESS",) if all("dm_TESS" in r["values"] for r in rows) and "dm_TESS" in full else ()
+        for k in (*JACKKNIFE_KEYS, "a", *extra_keys):
             stats[k] = jackknife_statistics([r["values"][k] for r in rows], full[k])
             if per_group:
                 alone = np.array([r["values_alone"][k] for r in rows])
