@@ -20,6 +20,14 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import config  # noqa: E402
 
+
+def model_radius(iso, m):
+    """Model radius at mass m; NaN outside the isochrone's mass range (no extrapolation)."""
+    m = np.asarray(m, float)
+    r = np.interp(m, iso.mass, iso.radius)
+    return np.where((m >= iso.mass.min()) & (m <= iso.mass.max()), r, np.nan)
+
+
 import matplotlib  # noqa: E402
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
@@ -28,6 +36,10 @@ ap = argparse.ArgumentParser()
 ap.add_argument("--isochrone", type=Path, nargs="+",
                 help="one or more CSVs (mass, radius); residuals use the first")
 ap.add_argument("--include-demo", action="store_true")
+ap.add_argument("--grid", nargs="+", type=Path, default=None,
+                help="model CSVs spanning the plausible age / metallicity range: the radius offset of "
+                     "each star is also computed against every one of them, and the residual panel "
+                     "shows the spread of these models relative to the first --isochrone as a band")
 args = ap.parse_args()
 
 # Published values for the two benchmark systems: (M, R) of each star
@@ -104,6 +116,20 @@ if args.isochrone:
         r0 = np.interp(mm, iso.mass, iso.radius)
         axr.plot(mm, 100 * (np.interp(mm, other.mass, other.radius) - r0) / r0,
                  color=["k", "0.5", "0.7"][i % 3], lw=1)
+    if args.grid:
+        grid = {f.stem: pd.read_csv(f).sort_values("mass") for f in args.grid}
+        mm = np.linspace(df.M.min() - 0.03, df.M.max() + 0.03, 80)
+        r0 = np.interp(mm, iso.mass, iso.radius)
+        rel = np.array([100 * (model_radius(g, mm) - r0) / r0 for g in grid.values()])
+        axr.fill_between(mm, np.nanmin(rel, 0), np.nanmax(rel, 0), color="0.85", zorder=0,
+                         label=f"model range ({len(grid)} isochrones)")
+        axr.legend(fontsize=7, loc="upper center")
+        offs = pd.DataFrame({n: 100 * (df.R - model_radius(g, df.M)) / model_radius(g, df.M)
+                             for n, g in grid.items()})
+        df["dR_min_pct"], df["dR_max_pct"] = offs.min(axis=1), offs.max(axis=1)
+        df["model_min"], df["model_max"] = offs.idxmin(axis=1), offs.idxmax(axis=1)
+        offs.insert(0, "star", df.name + " " + df.star)
+        offs.to_csv(config.RESULTS / "mass_radius_grid_offsets.csv", index=False, float_format="%.2f")
     axr.axhline(0, color="k", lw=1)
     axr.set_ylabel(r"$(R_{obs}-R_{model})/R_{model}$ [%]")
 axes[-1, 0].set_xlabel(r"$M\,[M_\odot]$")

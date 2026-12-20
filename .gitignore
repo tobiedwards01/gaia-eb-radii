@@ -13,3 +13,4 @@ results/*
 results/demo_gaia_plus_tess/chain.npz
 data/*_cache.csv
 data/models/*.2mass
+data/models/mist_dl/
